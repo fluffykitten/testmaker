@@ -1,9 +1,9 @@
 # ICM Exam Platform
 
-**Version `2.7.10`** · Cambridge International Assessment Authoring, Proctoring & Diagnostic Suite  
+**Version `2.7.11`** · Cambridge International Assessment Authoring, Proctoring & Diagnostic Suite  
 Built for **Insan Cendekia Madani (ICM)** · Compatible with Web, Android, and iOS via Capacitor
 
-[![Version](https://img.shields.io/badge/version-2.7.10-0f4c81.svg)](#changelog)
+[![Version](https://img.shields.io/badge/version-2.7.11-0f4c81.svg)](#changelog)
 [![React](https://img.shields.io/badge/React-19-149eca.svg)](https://react.dev/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5-3178c6.svg)](https://www.typescriptlang.org/)
 [![Supabase](https://img.shields.io/badge/Supabase-Postgres%20%2B%20RLS-3ecf8e.svg)](https://supabase.com/)
@@ -170,6 +170,17 @@ Run the SQL files inside `supabase/migrations/` **in numerical order (`001` thro
 ---
 
 ## Changelog
+
+### [v.2.7.11] — Live Proctor Realtime Resilience, Heartbeat Coalescing & Audit Backfill
+- **Student Realtime Auto-Reconnect Watchdog ([`examProctorRealtimeService.ts`](src/services/examProctorRealtimeService.ts)):**
+  - Added exponential backoff + jitter reconnect scheduling (`3s → 6s → 12s → 30s`, scoped strictly to `activeSessionToken`) when a student channel hits `CLOSED`, `CHANNEL_ERROR`, or `TIMED_OUT`, automatically re-sending `lastStudentHeartbeatState` on `SUBSCRIBED`.
+- **Coalesced Progress Heartbeats & Safe Load Cleanup ([`StudentQuizRunner.tsx`](src/pages/StudentQuizRunner.tsx)):**
+  - Separated question navigation / answer progress telemetry into a coalesced timer (`PROGRESS_HEARTBEAT_MIN_GAP_MS = 6000` + jitter) to prevent cohort-wide `MessagePerSecondRateLimitReached` bursts, while keeping urgent locks, violations, and submissions at `400ms`.
+  - Guarded `setError` and `setLoading(false)` in the quiz loader `catch`/`finally` blocks with `if (!isCancelled)` to eliminate the transient `"Assessment Unavailable"` flash on React StrictMode double-mounts.
+- **Active Student Backfill from Audit Trail ([`proctorGuards.ts`](src/lib/proctorGuards.ts), [`LiveInvigilatorModal.tsx`](src/components/LiveInvigilatorModal.tsx)):**
+  - Added `buildAuditPresenceRows` and a `60s` `syncAuditTrail` sweep so candidates whose WebSocket dropped still surface in Live Proctor (`auditPlaceholder: true`) without overwriting live heartbeats or inflating strike counts once real telemetry arrives.
+- **Runtime Integration & Regression Tests:**
+  - Added deterministic WebSocket reconnect & timer harness in [`scripts/test-proctor-resilience.mjs`](scripts/test-proctor-resilience.mjs) (`11 passed`) and expanded active audit backfill coverage in [`scripts/test-proctor-p1-p2-p3.mjs`](scripts/test-proctor-p1-p2-p3.mjs) (`67 passed`).
 
 ### [v.2.7.10] — Exam Mode Text Size Control, Deterministic `.html`/`.docx` Importer & Arabic Extraction Hardening
 - **In-Exam Font Size Control (`A-` / `100%` / `A+`):**

@@ -69,6 +69,8 @@ export interface ProctorStudentState {
   autoSubmittedBySecurity?: boolean;
   quizCode?: string;
   quizTitle?: string;
+  /** Dashboard-only: row inferred from audit events before any live heartbeat arrived. */
+  auditPlaceholder?: boolean;
 }
 
 export type ProctorCommandType = 'unlock' | 'add_time' | 'force_submit' | 'announcement' | 'pardon';
@@ -154,10 +156,121 @@ let activeSessionToken = '';
 let currentStudentId: string = '';
 let currentStudentClass: string = '';
 let pendingStudentPayloads: Array<{ event: string; payload: unknown }> = [];
+let studentCallbacks: StudentProctorCallbacks | null = null;
+let lastStudentHeartbeatState: ProctorStudentState | null = null;
+let studentReconnectTimer: ReturnType<typeof setTimeout> | null = null;
+let studentReconnectAttempts = 0;
+
+/** Backoff steps for rebuilding a student channel that stayed down (ms, before jitter). */
+const STUDENT_RECONNECT_BACKOFF_MS = [3000, 6000, 12000, 30000];
+const STUDENT_RECONNECT_JITTER_MS = 2000;
 
 export interface StudentProctorCallbacks {
   onCommandReceived: (cmd: ProctorCommand) => void;
   onSyncRequested?: () => void;
+}
+
+function clearStudentReconnectTimer(): void {
+  if (studentReconnectTimer) {
+    clearTimeout(studentReconnectTimer);
+    studentReconnectTimer = null;
+  }
+}
+
+/**
+ * Watchdog for a student channel that errored, timed out, or was closed by the server.
+ * realtime-js retries joins on its own; this only rebuilds the channel if it is still down
+ * after the backoff delay, and only for the same sitting (token + channel identity).
+ */
+function scheduleStudentReconnect(failedChannel: RealtimeChannel): void {
+  if (studentReconnectTimer) return;
+  const tokenAtFailure = activeSessionToken;
+  if (!tokenAtFailure) return;
+
+  const step = STUDENT_RECONNECT_BACKOFF_MS[
+    Math.min(studentReconnectAttempts, STUDENT_RECONNECT_BACKOFF_MS.length - 1)
+  ];
+  const delay = step + Math.floor(Math.random() * STUDENT_RECONNECT_JITTER_MS);
+
+  studentReconnectTimer = setTimeout(() => {
+    studentReconnectTimer = null;
+    // Session ended, a newer channel exists, or the built-in rejoin already recovered.
+    if (activeSessionToken !== tokenAtFailure) return;
+    if (studentChannel !== failedChannel) return;
+    if (studentSubscribed) return;
+
+    studentReconnectAttempts += 1;
+    try {
+      supabase.removeChannel(failedChannel);
+    } catch {
+      // ignore teardown errors on a dead channel
+    }
+    studentChannel = null;
+    createStudentChannel();
+  }, delay);
+}
+
+/** Builds and subscribes the student channel from the current module state. */
+function createStudentChannel(): RealtimeChannel | null {
+  if (!studentChannelCode || !studentCallbacks) return null;
+  const callbacks = studentCallbacks;
+
+  const channel = supabase.channel(getChannelName(studentChannelCode), {
+    config: { broadcast: { self: false } },
+  });
+  studentChannel = channel;
+  studentSubscribed = false;
+
+  // Listen for commands broadcast by teacher (verified asynchronously before execution)
+  channel.on('broadcast', { event: 'proctor_cmd' }, ({ payload }) => {
+    const cmd = payload as ProctorCommand;
+    if (!cmd) return;
+
+    // Check if targeted to ALL or this student
+    const matchesStudent = cmd.targetStudentId === 'ALL' || cmd.targetStudentId === currentStudentId;
+
+    // Check if targeted to a specific class
+    const matchesClass =
+      !cmd.targetClass ||
+      (Boolean(currentStudentClass) &&
+        cmd.targetClass.trim().toLowerCase() === currentStudentClass.toLowerCase());
+
+    if (!matchesStudent || !matchesClass) return;
+
+    const channelCode = studentChannelCode;
+    void verifyProctorCommandSignature(cmd, channelCode, resolveProctorPublicKey).then((verdict) => {
+      if (verdict.status === 'valid' || verdict.status === 'legacy_fallback') {
+        callbacks.onCommandReceived(cmd);
+      } else {
+        console.warn('[proctor] dropped unverified command:', verdict.reason, cmd.type);
+      }
+    });
+  });
+
+  // Listen for proctor immediate state sync requests
+  channel.on('broadcast', { event: 'proctor_sync_request' }, () => {
+    callbacks.onSyncRequested?.();
+  });
+
+  channel.subscribe((status) => {
+    // Ignore callbacks from a channel that has already been replaced or torn down.
+    if (studentChannel !== channel) return;
+
+    if (status === 'SUBSCRIBED') {
+      studentSubscribed = true;
+      studentReconnectAttempts = 0;
+      clearStudentReconnectTimer();
+      flushStudentQueue();
+      if (lastStudentHeartbeatState) {
+        sendStudentHeartbeat(lastStudentHeartbeatState);
+      }
+    } else if (status === 'CLOSED' || status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+      studentSubscribed = false;
+      scheduleStudentReconnect(channel);
+    }
+  });
+
+  return channel;
 }
 
 function flushStudentQueue(): void {
@@ -243,55 +356,11 @@ export function joinProctorSession(
   studentChannelCode = quizCode.trim().toUpperCase();
   studentSubscribed = false;
   pendingStudentPayloads = [];
+  studentCallbacks = callbacks;
+  lastStudentHeartbeatState = initialState;
+  studentReconnectAttempts = 0;
 
-  const channelName = getChannelName(quizCode);
-
-  studentChannel = supabase.channel(channelName, {
-    config: { broadcast: { self: false } },
-  });
-
-  // Listen for commands broadcast by teacher (verified asynchronously before execution)
-  studentChannel.on('broadcast', { event: 'proctor_cmd' }, ({ payload }) => {
-    const cmd = payload as ProctorCommand;
-    if (!cmd) return;
-
-    // Check if targeted to ALL or this student
-    const matchesStudent = cmd.targetStudentId === 'ALL' || cmd.targetStudentId === currentStudentId;
-
-    // Check if targeted to a specific class
-    const matchesClass =
-      !cmd.targetClass ||
-      (Boolean(currentStudentClass) &&
-        cmd.targetClass.trim().toLowerCase() === currentStudentClass.toLowerCase());
-
-    if (!matchesStudent || !matchesClass) return;
-
-    const channelCode = studentChannelCode;
-    void verifyProctorCommandSignature(cmd, channelCode, resolveProctorPublicKey).then((verdict) => {
-      if (verdict.status === 'valid' || verdict.status === 'legacy_fallback') {
-        callbacks.onCommandReceived(cmd);
-      } else {
-        console.warn('[proctor] dropped unverified command:', verdict.reason, cmd.type);
-      }
-    });
-  });
-
-  // Listen for proctor immediate state sync requests
-  studentChannel.on('broadcast', { event: 'proctor_sync_request' }, () => {
-    callbacks.onSyncRequested?.();
-  });
-
-  studentChannel.subscribe((status) => {
-    if (status === 'SUBSCRIBED') {
-      studentSubscribed = true;
-      flushStudentQueue();
-      sendStudentHeartbeat(initialState);
-    } else if (status === 'CLOSED' || status === 'CHANNEL_ERROR') {
-      studentSubscribed = false;
-    }
-  });
-
-  return studentChannel;
+  return createStudentChannel() as RealtimeChannel;
 }
 
 /**
@@ -299,6 +368,7 @@ export function joinProctorSession(
  */
 export function sendStudentHeartbeat(state: ProctorStudentState): void {
   if (!studentChannel) return;
+  lastStudentHeartbeatState = state;
   enqueueOrSendStudent('student_heartbeat', { ...state, lastHeartbeat: Date.now() });
 }
 
@@ -348,12 +418,18 @@ export function sendStudentViolation(
  */
 export function leaveProctorSession(expectedToken?: string): void {
   if (expectedToken && activeSessionToken && expectedToken !== activeSessionToken) return;
-  if (studentChannel) {
-    supabase.removeChannel(studentChannel);
-    studentChannel = null;
+  clearStudentReconnectTimer();
+  studentReconnectAttempts = 0;
+  // Clear the reference first so the CLOSED callback from removeChannel is ignored.
+  const channelToRemove = studentChannel;
+  studentChannel = null;
+  if (channelToRemove) {
+    supabase.removeChannel(channelToRemove);
   }
   studentSubscribed = false;
   pendingStudentPayloads = [];
+  studentCallbacks = null;
+  lastStudentHeartbeatState = null;
   activeSessionToken = '';
   studentChannelCode = '';
   currentStudentId = '';

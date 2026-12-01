@@ -24,6 +24,7 @@ import {
   computeSubmissionProgress,
   highWaterViolations,
   verifyAndBindStudentHeartbeatProof,
+  buildAuditPresenceRows,
 } from '../lib/proctorGuards';
 import {
   recordProctorAuditEvent,
@@ -492,7 +493,13 @@ export const LiveInvigilatorModal: React.FC<LiveInvigilatorModalProps> = ({
             ...bounds,
             lastHeartbeat: nowBeatMs,
             lockedSince: reconciledLockedSince,
-            violationsCount: highWaterViolations(existing?.violationsCount, bounds.violationsCount, pardoned),
+            // Audit-inferred counts are estimates; the first live heartbeat is authoritative.
+            violationsCount: highWaterViolations(
+              existing?.auditPlaceholder ? undefined : existing?.violationsCount,
+              bounds.violationsCount,
+              pardoned
+            ),
+            auditPlaceholder: false,
           };
           changed = true;
 
@@ -504,7 +511,9 @@ export const LiveInvigilatorModal: React.FC<LiveInvigilatorModalProps> = ({
             if (!sameCandidate(other, next[compKey])) return;
             next[compKey] = {
               ...next[compKey],
-              violationsCount: highWaterViolations(next[compKey].violationsCount, other.violationsCount, pardoned),
+              violationsCount: other.auditPlaceholder
+                ? next[compKey].violationsCount
+                : highWaterViolations(next[compKey].violationsCount, other.violationsCount, pardoned),
             };
             delete next[key];
             changed = true;
@@ -739,31 +748,87 @@ export const LiveInvigilatorModal: React.FC<LiveInvigilatorModalProps> = ({
     });
 
     // Rebuild the violation/intervention trail after a reload or on a second invigilator's
-    // machine (P1-C). Events already on screen are skipped by id.
-    void loadProctorAuditEvents(codes, 1000).then((events) => {
-      if (!events.length) return;
-      setLogEvents((prev) => {
-        const seen = new Set(prev.map((entry) => entry.id));
-        const restored: ProctorLogEvent[] = events
-          .filter((entry) => !seen.has(entry.id))
-          .map((entry) => ({
-            id: entry.id,
-            timestamp: entry.createdAt,
-            studentId: entry.studentId,
-            studentName: entry.studentName,
-            candidateNumber: entry.candidateNumber,
-            candidateClass: entry.candidateClass,
-            quizCode: entry.quizCode,
-            type: entry.eventType as ProctorLogEvent['type'],
-            detail: entry.detail,
-            severity: entry.severity,
-          }));
-        if (!restored.length) return prev;
-        return [...restored, ...prev]
-          .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime())
-          .slice(0, 1000);
+    // machine (P1-C). Events already on screen are skipped by id. The same durable events are
+    // used to surface candidates whose live WebSocket never reached this dashboard, and the
+    // sync repeats every 60s so a student who joins with a broken socket still appears.
+    let auditSyncCancelled = false;
+    const syncAuditTrail = () => {
+      void loadProctorAuditEvents(codes, 1000).then((events) => {
+        if (auditSyncCancelled || !events.length) return;
+
+        setLogEvents((prev) => {
+          const seen = new Set(prev.map((entry) => entry.id));
+          const restored: ProctorLogEvent[] = events
+            .filter((entry) => !seen.has(entry.id))
+            .map((entry) => ({
+              id: entry.id,
+              timestamp: entry.createdAt,
+              studentId: entry.studentId,
+              studentName: entry.studentName,
+              candidateNumber: entry.candidateNumber,
+              candidateClass: entry.candidateClass,
+              quizCode: entry.quizCode,
+              type: entry.eventType as ProctorLogEvent['type'],
+              detail: entry.detail,
+              severity: entry.severity,
+            }));
+          if (!restored.length) return prev;
+          return [...restored, ...prev]
+            .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime())
+            .slice(0, 1000);
+        });
+
+        const presenceRows = buildAuditPresenceRows(
+          events,
+          codes,
+          (entry) =>
+            getCanonicalProctorStudentId({
+              quizCode: entry.quizCode,
+              studentName: entry.studentName,
+              candidateNumber: entry.candidateNumber,
+              studentClass: entry.candidateClass,
+            }),
+          Date.now()
+        );
+        if (!presenceRows.length) return;
+
+        setStudents((prev) => {
+          let changed = false;
+          const next = { ...prev };
+          presenceRows.forEach((row) => {
+            // Live heartbeats and submissions always win; only fill genuine gaps.
+            if (next[row.compositeKey]) return;
+            const candidate: ProctorStudentState = {
+              studentId: row.studentId,
+              studentName: row.studentName,
+              candidateNumber: row.candidateNumber,
+              candidateClass: row.candidateClass,
+              status: 'offline',
+              answeredCount: 0,
+              totalQuestions: Math.max(1, Math.round(Number(quizByCodeRef.current[row.quizCode]?.questionCount) || 1)),
+              currentIndex: 0,
+              timeLeftSeconds: 0,
+              violationsCount: row.violationsCount,
+              lastViolation: row.lastViolation,
+              multiMonitorDetected: false,
+              lastHeartbeat: row.lastEventAtMs,
+              quizCode: row.quizCode,
+              quizTitle: quizByCodeRef.current[row.quizCode]?.title,
+              auditPlaceholder: true,
+            };
+            const hasSameCandidate = Object.values(next).some(
+              (other) => other.quizCode === row.quizCode && sameCandidate(other, candidate)
+            );
+            if (hasSameCandidate) return;
+            next[row.compositeKey] = candidate;
+            changed = true;
+          });
+          return changed ? next : prev;
+        });
       });
-    });
+    };
+    syncAuditTrail();
+    const auditSyncTimer = setInterval(syncAuditTrail, 60_000);
 
     // Pre-warm exam_paper_cache for monitored codes before the room opens (and refresh every 4 min
     // before the 5-min TTL expires) so 200 simultaneous student logins never trigger cold rebuilds.
@@ -783,6 +848,8 @@ export const LiveInvigilatorModal: React.FC<LiveInvigilatorModalProps> = ({
     const warmTimer = setInterval(warmMonitoredPapers, 240_000);
 
     return () => {
+      auditSyncCancelled = true;
+      clearInterval(auditSyncTimer);
       clearInterval(warmTimer);
       warmTimeouts.forEach(clearTimeout);
       destroyProctorSession();

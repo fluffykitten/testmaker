@@ -297,3 +297,93 @@ export function verifyAndBindStudentHeartbeatProof(
   }
   return { accepted: true, bindingKey };
 }
+
+/** Minimal audit-event shape needed to infer that a candidate is sitting an exam. */
+export interface AuditPresenceEvent {
+  quizCode: string;
+  studentId: string;
+  studentName: string;
+  candidateNumber?: string;
+  candidateClass?: string;
+  eventType: string;
+  severity: string;
+  detail: string;
+  actor: string;
+  createdAt: string;
+}
+
+export interface AuditPresenceRow {
+  compositeKey: string;
+  studentId: string;
+  studentName: string;
+  candidateNumber?: string;
+  candidateClass?: string;
+  quizCode: string;
+  lastEventAtMs: number;
+  violationsCount: number;
+  lastViolation?: string;
+}
+
+/** How far back a student audit event still counts as evidence of an in-progress sitting. */
+export const AUDIT_PRESENCE_MAX_AGE_MS = 4 * 60 * 60 * 1000;
+
+/**
+ * Derives one presence row per candidate from durable audit events, for students whose live
+ * WebSocket never reached the dashboard. Only student-authored events inside the monitored
+ * codes and the age window count; candidates with a `submitted` event are skipped because the
+ * submissions backfill owns those rows.
+ */
+export function buildAuditPresenceRows(
+  events: AuditPresenceEvent[],
+  monitoredCodes: string[],
+  resolveCanonicalId: (event: AuditPresenceEvent) => string,
+  nowMs: number,
+  maxAgeMs: number = AUDIT_PRESENCE_MAX_AGE_MS
+): AuditPresenceRow[] {
+  const codes = new Set(monitoredCodes.map((code) => code.trim().toUpperCase()).filter(Boolean));
+  const rows = new Map<string, AuditPresenceRow>();
+  const submittedKeys = new Set<string>();
+
+  for (const event of events) {
+    if (event.actor !== 'student') continue;
+    const quizCode = (event.quizCode || '').trim().toUpperCase();
+    if (!quizCode || !codes.has(quizCode)) continue;
+
+    const atMs = new Date(event.createdAt).getTime();
+    if (!Number.isFinite(atMs) || nowMs - atMs > maxAgeMs) continue;
+
+    const canonicalId = resolveCanonicalId(event);
+    if (!canonicalId) continue;
+    const compositeKey = `${quizCode}::${canonicalId}`;
+
+    if (event.eventType === 'submitted') {
+      submittedKeys.add(compositeKey);
+      continue;
+    }
+
+    const isViolation = event.severity !== 'info';
+    const existing = rows.get(compositeKey);
+    if (!existing) {
+      rows.set(compositeKey, {
+        compositeKey,
+        studentId: canonicalId,
+        studentName: event.studentName,
+        candidateNumber: event.candidateNumber,
+        candidateClass: event.candidateClass,
+        quizCode,
+        lastEventAtMs: atMs,
+        violationsCount: isViolation ? 1 : 0,
+        lastViolation: isViolation ? event.detail : undefined,
+      });
+      continue;
+    }
+
+    if (isViolation) existing.violationsCount += 1;
+    if (atMs > existing.lastEventAtMs) {
+      existing.lastEventAtMs = atMs;
+      if (isViolation) existing.lastViolation = event.detail;
+    }
+  }
+
+  return Array.from(rows.values()).filter((row) => !submittedKeys.has(row.compositeKey));
+}

@@ -20,6 +20,7 @@ import {
   retryBroadcast,
   sanitizeAnnouncement,
   stampHeartbeatReceipt,
+  buildAuditPresenceRows,
 } from '../src/lib/proctorGuards.ts';
 import { getCanonicalProctorStudentId } from '../src/utils/examSecurityUtils.ts';
 
@@ -207,6 +208,142 @@ function check(name, condition, detail = '') {
   check('clampProgressPercent clamps negative counts to 0', clampProgressPercent(-2, 10) === 0);
   check('clampProgressPercent handles zero denominator safely', clampProgressPercent(5, 0) === 0);
   check('clampProgressPercent rounds valid ratio accurately', clampProgressPercent(3, 4) === 75);
+}
+
+// ─── Active student audit backfill (Live Proctor socket drop fallback) ────────
+{
+  const nowMs = Date.UTC(2026, 11, 1, 12, 0, 0);
+  const recentIso = new Date(nowMs - 5 * 60 * 1000).toISOString();
+  const newerIso = new Date(nowMs - 2 * 60 * 1000).toISOString();
+  const staleIso = new Date(nowMs - 6 * 60 * 60 * 1000).toISOString();
+
+  const resolver = (evt) =>
+    getCanonicalProctorStudentId({
+      quizCode: evt.quizCode,
+      studentName: evt.studentName,
+      candidateNumber: evt.candidateNumber,
+      studentClass: evt.candidateClass,
+    });
+
+  const rows = buildAuditPresenceRows(
+    [
+      // Active candidate A: 1 warning + 1 critical (more recent)
+      {
+        quizCode: 'eng-3141',
+        studentId: 'sA',
+        studentName: 'Alice Student',
+        candidateNumber: '001',
+        candidateClass: '10A',
+        eventType: 'tab_switch',
+        severity: 'warning',
+        detail: 'Left tab (1)',
+        actor: 'student',
+        createdAt: recentIso,
+      },
+      {
+        quizCode: 'ENG-3141',
+        studentId: 'sA',
+        studentName: 'Alice Student',
+        candidateNumber: '001',
+        candidateClass: '10A',
+        eventType: 'fullscreen_exit',
+        severity: 'critical',
+        detail: 'Exited fullscreen',
+        actor: 'student',
+        createdAt: newerIso,
+      },
+      // Info-only join event for candidate B (should still create row with 0 violations)
+      {
+        quizCode: 'ENG-3141',
+        studentId: 'sB',
+        studentName: 'Bob Info',
+        candidateNumber: '002',
+        candidateClass: '10A',
+        eventType: 'joined',
+        severity: 'info',
+        detail: 'Joined exam',
+        actor: 'student',
+        createdAt: recentIso,
+      },
+      // Candidate C submitted (must be excluded because submission backfill owns them)
+      {
+        quizCode: 'ENG-3141',
+        studentId: 'sC',
+        studentName: 'Charlie Done',
+        candidateNumber: '003',
+        candidateClass: '10A',
+        eventType: 'tab_switch',
+        severity: 'warning',
+        detail: 'Earlier blur',
+        actor: 'student',
+        createdAt: recentIso,
+      },
+      {
+        quizCode: 'ENG-3141',
+        studentId: 'sC',
+        studentName: 'Charlie Done',
+        candidateNumber: '003',
+        candidateClass: '10A',
+        eventType: 'submitted',
+        severity: 'info',
+        detail: 'Submitted',
+        actor: 'student',
+        createdAt: newerIso,
+      },
+      // Ignored: invigilator actor, unmonitored quiz code, stale timestamp
+      {
+        quizCode: 'ENG-3141',
+        studentId: 'inv1',
+        studentName: 'Teacher Intervention',
+        eventType: 'unlock',
+        severity: 'info',
+        detail: 'Unlocked',
+        actor: 'invigilator',
+        createdAt: newerIso,
+      },
+      {
+        quizCode: 'OTHER-999',
+        studentId: 'sD',
+        studentName: 'Diana Other',
+        eventType: 'tab_switch',
+        severity: 'warning',
+        detail: 'Blur elsewhere',
+        actor: 'student',
+        createdAt: newerIso,
+      },
+      {
+        quizCode: 'ENG-3141',
+        studentId: 'sE',
+        studentName: 'Evan Stale',
+        eventType: 'tab_switch',
+        severity: 'warning',
+        detail: 'Old session',
+        actor: 'student',
+        createdAt: staleIso,
+      },
+    ],
+    ['ENG-3141'],
+    resolver,
+    nowMs
+  );
+
+  check(
+    'buildAuditPresenceRows returns only active monitored student rows (excludes submitted, invigilator, unmonitored, stale)',
+    rows.length === 2,
+    JSON.stringify(rows)
+  );
+  const alice = rows.find((r) => r.studentName === 'Alice Student');
+  const bob = rows.find((r) => r.studentName === 'Bob Info');
+  check(
+    'buildAuditPresenceRows aggregates violationsCount and latest lastViolation cleanly',
+    Boolean(alice && alice.violationsCount === 2 && alice.lastViolation === 'Exited fullscreen' && alice.quizCode === 'ENG-3141'),
+    JSON.stringify(alice)
+  );
+  check(
+    'buildAuditPresenceRows keeps info-only student with violationsCount === 0',
+    Boolean(bob && bob.violationsCount === 0 && !bob.lastViolation),
+    JSON.stringify(bob)
+  );
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

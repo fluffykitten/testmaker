@@ -1122,9 +1122,13 @@ export function StudentQuizRunner({
           setIsTeacherLocked(true);
         }
       } catch (err: any) {
-        setError(`Failed to load quiz: ${err?.message || 'Network error'}`);
+        if (!isCancelled) {
+          setError(`Failed to load quiz: ${err?.message || 'Network error'}`);
+        }
       } finally {
-        setLoading(false);
+        if (!isCancelled) {
+          setLoading(false);
+        }
       }
     }
 
@@ -2439,7 +2443,8 @@ export function StudentQuizRunner({
     };
   }, [hasStarted, sendCurrentHeartbeat]);
 
-  // 2. Reactive Heartbeat (Triggered ONLY on significant state changes, heavily debounced)
+  // 2. Reactive Heartbeat — urgent state changes (submit, lock, violations, multi-monitor) go out
+  //    within 400ms so invigilators see them immediately.
   useEffect(() => {
     if (!hasStarted) return;
     const timer = setTimeout(() => {
@@ -2451,12 +2456,42 @@ export function StudentQuizRunner({
     isSubmitted,
     isGrading,
     isLockedByProctor,
-    quizStats.answeredItems,
-    currentIndex,
     violations.length,
     multiMonitorDetected,
     sendCurrentHeartbeat
   ]);
+
+  // 2B. Progress Heartbeat — question navigation / answer counts are coalesced into at most one
+  //     broadcast per PROGRESS_HEARTBEAT_MIN_GAP_MS (+ jitter). A whole room clicking through
+  //     questions at once otherwise bursts past the Realtime messages-per-second limit.
+  const progressHeartbeatTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastProgressHeartbeatAtRef = useRef<number>(0);
+
+  useEffect(() => {
+    if (!hasStarted) return;
+    // A send is already scheduled; it reads the freshest state when it fires.
+    if (progressHeartbeatTimerRef.current) return;
+
+    const PROGRESS_HEARTBEAT_MIN_GAP_MS = 6000;
+    const elapsed = Date.now() - lastProgressHeartbeatAtRef.current;
+    const delay =
+      Math.max(400, PROGRESS_HEARTBEAT_MIN_GAP_MS - elapsed) + Math.floor(Math.random() * 1500);
+
+    progressHeartbeatTimerRef.current = setTimeout(() => {
+      progressHeartbeatTimerRef.current = null;
+      lastProgressHeartbeatAtRef.current = Date.now();
+      sendCurrentHeartbeatRef.current();
+    }, delay);
+  }, [hasStarted, quizStats.answeredItems, currentIndex]);
+
+  useEffect(() => {
+    return () => {
+      if (progressHeartbeatTimerRef.current) {
+        clearTimeout(progressHeartbeatTimerRef.current);
+        progressHeartbeatTimerRef.current = null;
+      }
+    };
+  }, []);
 
   // ─── 3. Question Navigation & Dwell Time Telemetry (Feature 5) ─────────────
   useEffect(() => {
