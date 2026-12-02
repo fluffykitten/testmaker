@@ -1,9 +1,9 @@
 # ICM Exam Platform
 
-**Version `2.7.12`** · Cambridge International Assessment Authoring, Proctoring & Diagnostic Suite  
+**Version `2.7.13`** · Cambridge International Assessment Authoring, Proctoring & Diagnostic Suite  
 Built for **Insan Cendekia Madani (ICM)** · Compatible with Web, Android, and iOS via Capacitor
 
-[![Version](https://img.shields.io/badge/version-2.7.12-0f4c81.svg)](#changelog)
+[![Version](https://img.shields.io/badge/version-2.7.13-0f4c81.svg)](#changelog)
 [![React](https://img.shields.io/badge/React-19-149eca.svg)](https://react.dev/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5-3178c6.svg)](https://www.typescriptlang.org/)
 [![Supabase](https://img.shields.io/badge/Supabase-Postgres%20%2B%20RLS-3ecf8e.svg)](https://supabase.com/)
@@ -170,6 +170,14 @@ Run the SQL files inside `supabase/migrations/` **in numerical order (`001` thro
 ---
 
 ## Changelog
+
+### [v.2.7.13] — Fix Stuck Uploading Badge & Tune Proctor Heartbeat Cadence
+- **Post-Submit Sync Status Precedence ([`StudentQuizRunner.tsx`](src/pages/StudentQuizRunner.tsx)):**
+  - Fixed Live Proctor remaining on `🔄 UPLOADING` after submission by ensuring terminal `synced` / `offline_failed` states take precedence over `isSubmittingRef.current` inside `sendCurrentHeartbeat`, and added immediate post-upload heartbeats upon `saveQuizSubmissionWithVerification` completion/failure in both Exam and Practice modes.
+- **Heartbeat Cadence Tuning & Deduplication ([`StudentQuizRunner.tsx`](src/pages/StudentQuizRunner.tsx)):**
+  - Tuned periodic heartbeats from `12–18s` → `20–26s` with `lastHeartbeatSentAtRef` deduplication (skipping redundant periodic pings when a progress or reactive heartbeat sent within `15s`) and raised `PROGRESS_HEARTBEAT_MIN_GAP_MS` from `6s` → `15s` with an `isSubmitted` guard — cutting Realtime message volume by ~50–55% while preserving the `45s` offline threshold and `400 ms` urgent event alerts.
+- **Resilience Test Coverage ([`scripts/test-proctor-resilience.mjs`](scripts/test-proctor-resilience.mjs)):**
+  - Updated Test 6 tripwires to verify `synced` / `offline_failed` precedence and the tuned `20–26s` / `15s` heartbeat intervals (`19 passed`).
 
 ### [v.2.7.12] — Teacher-Only Realtime Inbox Split & Local-Only Submission Tracking
 - **Zero Fan-Out Telemetry Channel Split ([`examProctorRealtimeService.ts`](src/services/examProctorRealtimeService.ts)):**

@@ -265,12 +265,16 @@ try {
     serviceSrc.includes("submissionSyncStatus?: 'idle' | 'syncing' | 'synced' | 'offline_failed';")
   );
   check(
-    'T6: StudentQuizRunner separates coalesced PROGRESS_HEARTBEAT_MIN_GAP_MS progress timer from 400ms urgent reactive heartbeat',
-    runnerSrc.includes('PROGRESS_HEARTBEAT_MIN_GAP_MS') && runnerSrc.includes('progressHeartbeatTimerRef')
+    'T6: StudentQuizRunner separates coalesced 15s progress timer from 20-26s periodic and 400ms urgent heartbeats',
+    runnerSrc.includes('PROGRESS_HEARTBEAT_MIN_GAP_MS = 15000') &&
+      runnerSrc.includes('progressHeartbeatTimerRef') &&
+      runnerSrc.includes('lastHeartbeatSentAtRef') &&
+      runnerSrc.includes('?? 20000')
   );
   check(
-    'T6: StudentQuizRunner emits submissionSyncStatus and triggers reactive heartbeat on syncStatus changes',
+    'T6: StudentQuizRunner emits submissionSyncStatus and prioritizes synced/offline_failed over isSubmitting',
     runnerSrc.includes('submissionSyncStatus: isSubmittingOrFinished') &&
+      runnerSrc.includes("s.syncStatus === 'synced' || s.syncStatus === 'offline_failed'") &&
       /isSubmitted,\s*isGrading,\s*syncStatus/.test(runnerSrc)
   );
   check(

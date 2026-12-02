@@ -2368,6 +2368,8 @@ export function StudentQuizRunner({
     };
   });
 
+  const lastHeartbeatSentAtRef = useRef<number>(0);
+
   const sendCurrentHeartbeat = useCallback((fullSync = false) => {
     if (!hasStarted || !resolvedQuizCode) return;
     const s = latestStateForHeartbeat.current;
@@ -2384,6 +2386,7 @@ export function StudentQuizRunner({
     const isExceeded = s.autoSubmittedBySecurity || (s.maxViolations > 0 && s.violations.length >= s.maxViolations);
     const violationsList = recentViolationsSlice(s.violations, false, fullSync ? 20 : 5);
 
+    lastHeartbeatSentAtRef.current = Date.now();
     sendStudentHeartbeat({
       studentId: sessionHash,
       studentName: candidateName || 'Candidate',
@@ -2413,7 +2416,9 @@ export function StudentQuizRunner({
       quizCode: resolvedQuizCode,
       quizTitle: title,
       submissionSyncStatus: isSubmittingOrFinished
-        ? (s.isGrading || s.isSubmitting ? 'syncing' : s.syncStatus)
+        ? (s.syncStatus === 'synced' || s.syncStatus === 'offline_failed'
+          ? s.syncStatus
+          : 'syncing')
         : undefined,
       recentViolations: violationsList.map((v) => ({
         timestamp: v.timestamp,
@@ -2425,16 +2430,21 @@ export function StudentQuizRunner({
 
   sendCurrentHeartbeatRef.current = sendCurrentHeartbeat;
 
-  // 1. Periodic Heartbeat (12-18s with randomized jitter) - Desynchronizes network traffic
+  // 1. Periodic Heartbeat (20-26s with randomized jitter, well under the 45s offline sweep)
   useEffect(() => {
     if (!hasStarted || isSubmitted) return;
     let timeoutId: any;
     let isCancelled = false;
 
-    const scheduleNextHeartbeat = () => {
-      const delay = 12000 + Math.floor(Math.random() * 6000);
+    const scheduleNextHeartbeat = (baseDelay?: number) => {
+      const delay = (baseDelay ?? 20000) + Math.floor(Math.random() * 6000);
       timeoutId = setTimeout(() => {
         if (isCancelled) return;
+        const sinceLast = Date.now() - lastHeartbeatSentAtRef.current;
+        if (lastHeartbeatSentAtRef.current > 0 && sinceLast < 15000) {
+          scheduleNextHeartbeat(Math.max(8000, 20000 - sinceLast));
+          return;
+        }
         sendCurrentHeartbeat();
         scheduleNextHeartbeat();
       }, delay);
@@ -2474,11 +2484,11 @@ export function StudentQuizRunner({
   const lastProgressHeartbeatAtRef = useRef<number>(0);
 
   useEffect(() => {
-    if (!hasStarted) return;
+    if (!hasStarted || isSubmitted) return;
     // A send is already scheduled; it reads the freshest state when it fires.
     if (progressHeartbeatTimerRef.current) return;
 
-    const PROGRESS_HEARTBEAT_MIN_GAP_MS = 6000;
+    const PROGRESS_HEARTBEAT_MIN_GAP_MS = 15000;
     const elapsed = Date.now() - lastProgressHeartbeatAtRef.current;
     const delay =
       Math.max(400, PROGRESS_HEARTBEAT_MIN_GAP_MS - elapsed) + Math.floor(Math.random() * 1500);
@@ -2488,7 +2498,7 @@ export function StudentQuizRunner({
       lastProgressHeartbeatAtRef.current = Date.now();
       sendCurrentHeartbeatRef.current();
     }, delay);
-  }, [hasStarted, quizStats.answeredItems, currentIndex]);
+  }, [hasStarted, isSubmitted, quizStats.answeredItems, currentIndex]);
 
   useEffect(() => {
     return () => {
@@ -2721,6 +2731,7 @@ export function StudentQuizRunner({
       lastHeartbeat: Date.now(),
       quizCode: resolvedQuizCode,
       quizTitle: title,
+      submissionSyncStatus: 'syncing',
     };
     sendStudentHeartbeat(submitTelemetry);
     sendStudentViolation(resolvedQuizCode, submitTelemetry, {
@@ -2952,6 +2963,12 @@ export function StudentQuizRunner({
           exportSubmissionToFile(submission).catch(() => { });
         }
 
+        sendStudentHeartbeat({
+          ...submitTelemetry,
+          submissionSyncStatus: syncResult.success ? 'synced' : 'offline_failed',
+          lastHeartbeat: Date.now(),
+        });
+
         isSubmittedRef.current = true;
         setIsSubmitted(true);
       } catch (err: any) {
@@ -3002,6 +3019,11 @@ export function StudentQuizRunner({
         setSyncStatus('offline_failed');
         setSyncErrorMessage(err?.message || 'Network error occurred during submission. Encrypted .exam backup downloaded.');
         exportSubmissionToFile(fallback).catch(() => { });
+        sendStudentHeartbeat({
+          ...submitTelemetry,
+          submissionSyncStatus: 'offline_failed',
+          lastHeartbeat: Date.now(),
+        });
         isSubmittedRef.current = true;
         setIsSubmitted(true);
       } finally {
@@ -3221,12 +3243,23 @@ export function StudentQuizRunner({
         exportSubmissionToFile(submission).catch(() => { });
       }
 
+      sendStudentHeartbeat({
+        ...submitTelemetry,
+        submissionSyncStatus: syncResult.success ? 'synced' : 'offline_failed',
+        lastHeartbeat: Date.now(),
+      });
+
       isSubmittedRef.current = true;
       setIsSubmitted(true);
     } catch (err: any) {
       console.error('Failed to grade student submission:', err);
       setSyncStatus('offline_failed');
       setSyncErrorMessage(err?.message || 'Grading evaluation error');
+      sendStudentHeartbeat({
+        ...submitTelemetry,
+        submissionSyncStatus: 'offline_failed',
+        lastHeartbeat: Date.now(),
+      });
       isSubmittedRef.current = true;
       setIsSubmitted(true);
     } finally {
