@@ -150,7 +150,7 @@ export const LiveInvigilatorModal: React.FC<LiveInvigilatorModalProps> = ({
   const [students, setStudents] = useState<Record<string, ProctorStudentState>>({});
   const [logEvents, setLogEvents] = useState<ProctorLogEvent[]>([]);
   const [activeFilter, setActiveFilter] = useState<
-    'all' | 'exceeded' | 'locked' | 'warnings' | 'active' | 'submitted' | 'missing'
+    'all' | 'exceeded' | 'locked' | 'warnings' | 'active' | 'submitted' | 'local_only' | 'missing'
   >('all');
   const [schoolClasses, setSchoolClasses] = useState<string[]>(() => getSchoolClasses());
   const [schoolRoster, setSchoolRoster] = useState<RosterStudent[]>(() => {
@@ -413,6 +413,7 @@ export const LiveInvigilatorModal: React.FC<LiveInvigilatorModalProps> = ({
               candidateNumber: sub.candidateNumber,
               candidateClass: sub.studentClass,
               status: 'submitted',
+              submissionSyncStatus: 'synced',
               answeredCount: resolvedAnswered,
               totalQuestions: resolvedTotal,
               currentIndex: resolvedTotal,
@@ -444,6 +445,8 @@ export const LiveInvigilatorModal: React.FC<LiveInvigilatorModalProps> = ({
                     currentIndex: existing.currentIndex || row.currentIndex,
                   }
                   : row;
+              } else if (existing.status === 'submitted' && existing.submissionSyncStatus !== 'synced') {
+                next[compKey] = { ...existing, submissionSyncStatus: 'synced' };
               }
             });
             return next;
@@ -491,6 +494,10 @@ export const LiveInvigilatorModal: React.FC<LiveInvigilatorModalProps> = ({
             ...existing,
             ...incoming,
             ...bounds,
+            submissionSyncStatus:
+              existing?.submissionSyncStatus === 'synced'
+                ? 'synced'
+                : (incoming.submissionSyncStatus ?? existing?.submissionSyncStatus),
             lastHeartbeat: nowBeatMs,
             lockedSince: reconciledLockedSince,
             // Audit-inferred counts are estimates; the first live heartbeat is authoritative.
@@ -1082,6 +1089,7 @@ export const LiveInvigilatorModal: React.FC<LiveInvigilatorModalProps> = ({
     let warnings = 0;
     let multiMonitor = 0;
     let submitted = 0;
+    let localOnly = 0;
     let offline = 0;
     let exceeded = 0;
 
@@ -1090,8 +1098,10 @@ export const LiveInvigilatorModal: React.FC<LiveInvigilatorModalProps> = ({
       if (s.status === 'locked') locked++;
       else if (s.status === 'warning') warnings++;
       else if (s.status === 'active') active++;
-      else if (s.status === 'submitted') submitted++;
-      else if (s.status === 'offline') offline++;
+      else if (s.status === 'submitted') {
+        submitted++;
+        if (s.submissionSyncStatus === 'offline_failed') localOnly++;
+      } else if (s.status === 'offline') offline++;
 
       if (s.multiMonitorDetected) multiMonitor++;
     });
@@ -1103,6 +1113,7 @@ export const LiveInvigilatorModal: React.FC<LiveInvigilatorModalProps> = ({
       warnings,
       multiMonitor,
       submitted,
+      localOnly,
       offline,
       exceeded,
     };
@@ -1209,6 +1220,9 @@ export const LiveInvigilatorModal: React.FC<LiveInvigilatorModalProps> = ({
       }
       if (activeFilter === 'active' && s.status !== 'active') return false;
       if (activeFilter === 'submitted' && s.status !== 'submitted') return false;
+      if (activeFilter === 'local_only' && !(s.status === 'submitted' && s.submissionSyncStatus === 'offline_failed')) {
+        return false;
+      }
 
       if (deferredSearchQuery.trim()) {
         const q = deferredSearchQuery.toLowerCase();
@@ -2093,6 +2107,7 @@ export const LiveInvigilatorModal: React.FC<LiveInvigilatorModalProps> = ({
                 candidateNumber: sub.candidateNumber || existing?.candidateNumber || '',
                 candidateClass: sub.studentClass || existing?.candidateClass || '',
                 status: 'submitted',
+                submissionSyncStatus: 'synced',
                 answeredCount: hasQuestionResults
                   ? subProgress.answeredCount
                   : existing?.answeredCount || 0,
@@ -2142,7 +2157,11 @@ export const LiveInvigilatorModal: React.FC<LiveInvigilatorModalProps> = ({
     return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
   };
 
-  const getStatusBadge = (status: StudentExamStatus, multiMonitor: boolean) => {
+  const getStatusBadge = (
+    status: StudentExamStatus,
+    multiMonitor: boolean,
+    submissionSyncStatus?: ProctorStudentState['submissionSyncStatus']
+  ) => {
     if (status === 'locked') {
       return <span className="lip-status-badge lip-status-badge--locked">🚨 LOCKED</span>;
     }
@@ -2157,6 +2176,26 @@ export const LiveInvigilatorModal: React.FC<LiveInvigilatorModalProps> = ({
       return <span className="lip-status-badge lip-status-badge--active">🟢 FOCUSED</span>;
     }
     if (status === 'submitted') {
+      if (submissionSyncStatus === 'offline_failed') {
+        return (
+          <span
+            className="lip-status-badge lip-status-badge--local-only"
+            title="Exam finished locally on student device but cloud upload failed — retry on student device or collect their .exam backup file"
+          >
+            ⚠️ LOCAL ONLY
+          </span>
+        );
+      }
+      if (submissionSyncStatus === 'syncing') {
+        return (
+          <span
+            className="lip-status-badge lip-status-badge--syncing"
+            title="Uploading exam script to cloud server"
+          >
+            🔄 UPLOADING
+          </span>
+        );
+      }
       return <span className="lip-status-badge lip-status-badge--submitted">⚪ SUBMITTED</span>;
     }
     return <span className="lip-status-badge lip-status-badge--offline">⚫ OFFLINE</span>;
@@ -2716,6 +2755,16 @@ export const LiveInvigilatorModal: React.FC<LiveInvigilatorModalProps> = ({
                 >
                   ⚪ Submitted ({scopedStats.submitted})
                 </button>
+                {scopedStats.localOnly > 0 && (
+                  <button
+                    type="button"
+                    className={`lip-tab lip-tab--local-only ${activeFilter === 'local_only' ? 'lip-tab--active' : ''}`}
+                    onClick={() => setActiveFilter('local_only')}
+                    title="Candidates who finished locally but whose cloud upload failed — collect .exam file or click Retry on their device"
+                  >
+                    ⚠️ Local Only ({scopedStats.localOnly})
+                  </button>
+                )}
                 {missingStudents.length > 0 && (
                   <button
                     type="button"
@@ -3017,7 +3066,7 @@ export const LiveInvigilatorModal: React.FC<LiveInvigilatorModalProps> = ({
                               </td>
                               <td>
                                 <div className="lip-table-status">
-                                  {getStatusBadge(s.status, s.multiMonitorDetected)}
+                                  {getStatusBadge(s.status, s.multiMonitorDetected, s.submissionSyncStatus)}
                                   {isLocked && s.lockedSince && (
                                     <span
                                       className={`lip-lock-timer-pill ${isOverdueLock ? 'lip-lock-timer-pill--overdue' : ''
@@ -3130,7 +3179,7 @@ export const LiveInvigilatorModal: React.FC<LiveInvigilatorModalProps> = ({
                               </div>
                             </div>
                             <div className="lip-card-badge-wrap">
-                              {getStatusBadge(s.status, s.multiMonitorDetected)}
+                              {getStatusBadge(s.status, s.multiMonitorDetected, s.submissionSyncStatus)}
                               {renderSecurityBadge(s, isExceeded, maxV)}
                             </div>
                           </div>

@@ -69,6 +69,8 @@ export interface ProctorStudentState {
   autoSubmittedBySecurity?: boolean;
   quizCode?: string;
   quizTitle?: string;
+  /** Tracks whether a submitted script reached Supabase cloud or fell back to local-only .exam */
+  submissionSyncStatus?: 'idle' | 'syncing' | 'synced' | 'offline_failed';
   /** Dashboard-only: row inferred from audit events before any live heartbeat arrived. */
   auditPlaceholder?: boolean;
 }
@@ -124,7 +126,12 @@ function getChannelName(quizCode: string): string {
   return `exam_proctor:${quizCode.trim().toUpperCase()}`;
 }
 
+function getInboxChannelName(quizCode: string): string {
+  return `exam_proctor_inbox:${quizCode.trim().toUpperCase()}`;
+}
+
 const MAX_QUEUED_PAYLOADS = 50;
+let httpSendUnsupported = false;
 
 /**
  * Sends a broadcast with bounded retries. Returns false when every attempt failed so callers
@@ -145,11 +152,45 @@ async function sendBroadcastWithRetry(
   );
 }
 
+/**
+ * Sends a student-to-proctor telemetry broadcast over REST (no channel subscription required),
+ * preventing O(N^2) fan-out across all seated student subscribers. Falls back to `channel.send`
+ * if the Realtime server does not support `httpSend` (404).
+ */
+async function sendHttpBroadcastWithRetry(
+  channel: RealtimeChannel,
+  event: string,
+  payload: unknown,
+  maxAttempts = 3
+): Promise<boolean> {
+  return retryBroadcast(
+    async () => {
+      if (!httpSendUnsupported && typeof channel.httpSend === 'function') {
+        try {
+          const res = await channel.httpSend(event, payload);
+          return res?.success ? 'ok' : 'error';
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          if (/404|v2\.97\.0/i.test(msg)) {
+            httpSendUnsupported = true;
+          } else {
+            throw err;
+          }
+        }
+      }
+      const status = await channel.send({ type: 'broadcast', event, payload });
+      return status as 'ok' | 'timed out' | 'error';
+    },
+    maxAttempts
+  );
+}
+
 // ═══════════════════════════════════════════════════════════════════════════════
 // STUDENT SIDE HOOKS
 // ═══════════════════════════════════════════════════════════════════════════════
 
 let studentChannel: RealtimeChannel | null = null;
+let studentInboxChannel: RealtimeChannel | null = null;
 let studentChannelCode = '';
 let studentSubscribed = false;
 let activeSessionToken = '';
@@ -159,6 +200,7 @@ let pendingStudentPayloads: Array<{ event: string; payload: unknown }> = [];
 let studentCallbacks: StudentProctorCallbacks | null = null;
 let lastStudentHeartbeatState: ProctorStudentState | null = null;
 let studentReconnectTimer: ReturnType<typeof setTimeout> | null = null;
+let studentSyncReplyTimer: ReturnType<typeof setTimeout> | null = null;
 let studentReconnectAttempts = 0;
 
 /** Backoff steps for rebuilding a student channel that stayed down (ms, before jitter). */
@@ -174,6 +216,13 @@ function clearStudentReconnectTimer(): void {
   if (studentReconnectTimer) {
     clearTimeout(studentReconnectTimer);
     studentReconnectTimer = null;
+  }
+}
+
+function clearStudentSyncReplyTimer(): void {
+  if (studentSyncReplyTimer) {
+    clearTimeout(studentSyncReplyTimer);
+    studentSyncReplyTimer = null;
   }
 }
 
@@ -247,9 +296,14 @@ function createStudentChannel(): RealtimeChannel | null {
     });
   });
 
-  // Listen for proctor immediate state sync requests
+  // Listen for proctor immediate state sync requests (jittered to avoid thundering herd)
   channel.on('broadcast', { event: 'proctor_sync_request' }, () => {
-    callbacks.onSyncRequested?.();
+    clearStudentSyncReplyTimer();
+    const delayMs = 250 + Math.floor(Math.random() * 4750);
+    studentSyncReplyTimer = setTimeout(() => {
+      studentSyncReplyTimer = null;
+      callbacks.onSyncRequested?.();
+    }, delayMs);
   });
 
   channel.subscribe((status) => {
@@ -274,17 +328,17 @@ function createStudentChannel(): RealtimeChannel | null {
 }
 
 function flushStudentQueue(): void {
-  if (!studentChannel || !studentSubscribed) return;
-  const channel = studentChannel;
+  if (!studentChannel || !studentInboxChannel || !studentSubscribed) return;
+  const inboxChannel = studentInboxChannel;
   const queue = pendingStudentPayloads;
   pendingStudentPayloads = [];
   queue.forEach(({ event, payload }) => {
-    void sendBroadcastWithRetry(channel, event, payload);
+    void sendHttpBroadcastWithRetry(inboxChannel, event, payload);
   });
 }
 
 function enqueueOrSendStudent(event: string, payload: unknown): void {
-  if (!studentChannel || !studentSubscribed) {
+  if (!studentChannel || !studentInboxChannel || !studentSubscribed) {
     // Keep only the newest heartbeat: stale states are worthless and would stack up.
     if (event === 'student_heartbeat') {
       pendingStudentPayloads = pendingStudentPayloads.filter((item) => item.event !== event);
@@ -293,7 +347,7 @@ function enqueueOrSendStudent(event: string, payload: unknown): void {
     if (pendingStudentPayloads.length > MAX_QUEUED_PAYLOADS) pendingStudentPayloads.shift();
     return;
   }
-  void sendBroadcastWithRetry(studentChannel, event, payload);
+  void sendHttpBroadcastWithRetry(studentInboxChannel, event, payload);
 }
 
 const publicKeyCache = new Map<string, PublicKeyLookupResult>();
@@ -360,6 +414,11 @@ export function joinProctorSession(
   lastStudentHeartbeatState = initialState;
   studentReconnectAttempts = 0;
 
+  // Unsubscribed REST-only channel for upward student -> proctor telemetry
+  studentInboxChannel = supabase.channel(getInboxChannelName(studentChannelCode), {
+    config: { broadcast: { self: false } },
+  });
+
   return createStudentChannel() as RealtimeChannel;
 }
 
@@ -419,12 +478,18 @@ export function sendStudentViolation(
 export function leaveProctorSession(expectedToken?: string): void {
   if (expectedToken && activeSessionToken && expectedToken !== activeSessionToken) return;
   clearStudentReconnectTimer();
+  clearStudentSyncReplyTimer();
   studentReconnectAttempts = 0;
-  // Clear the reference first so the CLOSED callback from removeChannel is ignored.
+  // Clear the references first so the CLOSED callback from removeChannel is ignored.
   const channelToRemove = studentChannel;
+  const inboxChannelToRemove = studentInboxChannel;
   studentChannel = null;
+  studentInboxChannel = null;
   if (channelToRemove) {
     supabase.removeChannel(channelToRemove);
+  }
+  if (inboxChannelToRemove) {
+    supabase.removeChannel(inboxChannelToRemove);
   }
   studentSubscribed = false;
   pendingStudentPayloads = [];
@@ -441,7 +506,10 @@ export function leaveProctorSession(expectedToken?: string): void {
 // ═══════════════════════════════════════════════════════════════════════════════
 
 const hostChannels = new Map<string, RealtimeChannel>();
+const hostInboxChannels = new Map<string, RealtimeChannel>();
 const hostSubscribed = new Map<string, boolean>();
+const hostInboxSubscribed = new Map<string, boolean>();
+const hostSyncRequested = new Set<string>();
 const pendingHostCommands = new Map<string, ProctorCommand[]>();
 const lastHeartbeatAt = new Map<string, number>();
 const logRateState = new Map<string, { windowStart: number; count: number; warned: boolean }>();
@@ -542,6 +610,15 @@ function flushHostQueue(code: string): void {
   });
 }
 
+function maybeRequestSync(code: string): void {
+  if (hostSyncRequested.has(code)) return;
+  if (!hostSubscribed.get(code) || !hostInboxSubscribed.get(code)) return;
+  const cmdCh = hostChannels.get(code);
+  if (!cmdCh) return;
+  hostSyncRequested.add(code);
+  void sendBroadcastWithRetry(cmdCh, 'proctor_sync_request', { requestedAt: Date.now() });
+}
+
 /**
  * Connects the teacher dashboard to receive live student telemetry across multiple quizzes.
  */
@@ -558,12 +635,8 @@ export function subscribeMultiProctorDashboard(
 
   normalizedCodes.forEach((code) => {
     void ensureHostKeyRegistered(code);
-    const channelName = getChannelName(code);
-    const ch = supabase.channel(channelName, {
-      config: { broadcast: { self: false } },
-    });
 
-    ch.on('broadcast', { event: 'student_heartbeat' }, ({ payload }) => {
+    const handleHeartbeatPayload = (payload: unknown) => {
       const student = payload as ProctorStudentState;
       const receivedAt = Date.now();
       const key = `${code}::${student.studentId}`;
@@ -584,9 +657,9 @@ export function subscribeMultiProctorDashboard(
         ...stampHeartbeatReceipt(student, receivedAt),
         quizCode: (student.quizCode || code).toUpperCase(),
       });
-    });
+    };
 
-    ch.on('broadcast', { event: 'proctor_log_event' }, ({ payload }) => {
+    const handleLogEventPayload = (payload: unknown) => {
       const logEvent = payload as ProctorLogEvent;
       const rateKey = `${code}::${(logEvent.studentName || '').toLowerCase()}|${(logEvent.candidateNumber || '').toLowerCase()}`;
       const decision = checkRateLimit(logRateState, rateKey, Date.now(), LOG_EVENTS_PER_WINDOW, LOG_EVENT_WINDOW_MS);
@@ -612,13 +685,53 @@ export function subscribeMultiProctorDashboard(
         ...logEvent,
         quizCode: (logEvent.quizCode || code).toUpperCase(),
       });
+    };
+
+    // 1. Primary teacher-only inbox channel (students send via httpSend without subscribing)
+    const inboxChannelName = getInboxChannelName(code);
+    const inboxCh = supabase.channel(inboxChannelName, {
+      config: { broadcast: { self: false } },
+    });
+
+    inboxCh.on('broadcast', { event: 'student_heartbeat' }, ({ payload }) => {
+      handleHeartbeatPayload(payload);
+    });
+    inboxCh.on('broadcast', { event: 'proctor_log_event' }, ({ payload }) => {
+      handleLogEventPayload(payload);
+    });
+
+    inboxCh.subscribe((status) => {
+      if (hostInboxChannels.get(code) !== inboxCh) return;
+      if (status === 'SUBSCRIBED') {
+        hostInboxSubscribed.set(code, true);
+        maybeRequestSync(code);
+      } else {
+        hostInboxSubscribed.set(code, false);
+      }
+    });
+
+    hostInboxChannels.set(code, inboxCh);
+
+    // 2. Command channel (proctor_cmd + proctor_sync_request downward; also listens for legacy student clients)
+    const channelName = getChannelName(code);
+    const ch = supabase.channel(channelName, {
+      config: { broadcast: { self: false } },
+    });
+
+    ch.on('broadcast', { event: 'student_heartbeat' }, ({ payload }) => {
+      handleHeartbeatPayload(payload);
+    });
+
+    ch.on('broadcast', { event: 'proctor_log_event' }, ({ payload }) => {
+      handleLogEventPayload(payload);
     });
 
     ch.subscribe((status) => {
+      if (hostChannels.get(code) !== ch) return;
       if (status === 'SUBSCRIBED') {
         hostSubscribed.set(code, true);
         flushHostQueue(code);
-        void sendBroadcastWithRetry(ch, 'proctor_sync_request', { requestedAt: Date.now() });
+        maybeRequestSync(code);
       } else {
         hostSubscribed.set(code, false);
       }
@@ -681,8 +794,14 @@ export function destroyProctorSession(): void {
   hostChannels.forEach((ch) => {
     supabase.removeChannel(ch);
   });
+  hostInboxChannels.forEach((ch) => {
+    supabase.removeChannel(ch);
+  });
   hostChannels.clear();
+  hostInboxChannels.clear();
   hostSubscribed.clear();
+  hostInboxSubscribed.clear();
+  hostSyncRequested.clear();
   pendingHostCommands.clear();
   lastHeartbeatAt.clear();
   logRateState.clear();

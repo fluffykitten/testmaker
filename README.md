@@ -1,9 +1,9 @@
 # ICM Exam Platform
 
-**Version `2.7.11`** · Cambridge International Assessment Authoring, Proctoring & Diagnostic Suite  
+**Version `2.7.12`** · Cambridge International Assessment Authoring, Proctoring & Diagnostic Suite  
 Built for **Insan Cendekia Madani (ICM)** · Compatible with Web, Android, and iOS via Capacitor
 
-[![Version](https://img.shields.io/badge/version-2.7.11-0f4c81.svg)](#changelog)
+[![Version](https://img.shields.io/badge/version-2.7.12-0f4c81.svg)](#changelog)
 [![React](https://img.shields.io/badge/React-19-149eca.svg)](https://react.dev/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5-3178c6.svg)](https://www.typescriptlang.org/)
 [![Supabase](https://img.shields.io/badge/Supabase-Postgres%20%2B%20RLS-3ecf8e.svg)](https://supabase.com/)
@@ -170,6 +170,17 @@ Run the SQL files inside `supabase/migrations/` **in numerical order (`001` thro
 ---
 
 ## Changelog
+
+### [v.2.7.12] — Teacher-Only Realtime Inbox Split & Local-Only Submission Tracking
+- **Zero Fan-Out Telemetry Channel Split ([`examProctorRealtimeService.ts`](src/services/examProctorRealtimeService.ts)):**
+  - Moved student `student_heartbeat` and `proctor_log_event` broadcasts onto an unsubscribed teacher-only inbox channel (`exam_proctor_inbox:<CODE>`) using `httpSend()` REST broadcasts (with automatic 404 fallback), eliminating the $N \times N$ student-to-student Realtime message multiplication that caused `MessagePerSecondRateLimitReached` spikes.
+  - Kept student WebSockets subscribed solely to `exam_proctor:<CODE>` for downward invigilator commands and added `250–5000 ms` jitter to `proctor_sync_request` replies, while teachers listen on both inbox and legacy channels for seamless rolling-deploy compatibility.
+- **Post-Submit Heartbeat Silence & Preserved Offline Threshold ([`StudentQuizRunner.tsx`](src/pages/StudentQuizRunner.tsx)):**
+  - Stopped the `12–18s` periodic heartbeat loop once `isSubmitted` is true while keeping urgent reactive heartbeats, the `45s` offline sweep threshold, and `proctor_sync_request` responsiveness intact.
+- **Local-Only & In-Progress Submission Visibility ([`StudentQuizRunner.tsx`](src/pages/StudentQuizRunner.tsx), [`LiveInvigilatorModal.tsx`](src/components/LiveInvigilatorModal.tsx), [`LiveInvigilatorModal.css`](src/components/LiveInvigilatorModal.css)):**
+  - Added `submissionSyncStatus` (`'idle' | 'syncing' | 'synced' | 'offline_failed'`) to `ProctorStudentState` and reactive heartbeats so Live Proctor immediately surfaces `⚠️ LOCAL ONLY` and `🔄 UPLOADING` badges (plus a conditional `Local Only` filter tab) instead of marking failed-upload scripts as `⚪ SUBMITTED`, automatically upgrading to `⚪ SUBMITTED` upon cloud backfill, `.exam` ingest, or `online` auto-retry recovery.
+- **Verification & Live 150-Student Stress Check ([`scripts/test-proctor-resilience.mjs`](scripts/test-proctor-resilience.mjs)):**
+  - Expanded proctor resilience tests (`19 passed`) and validated against live Supabase Pro Realtime with `150` concurrent students + `1` teacher (`300/300` HTTP 202 `httpSend` deliveries, `0` student-to-student leaks, `p95 = 133 ms`, `150/150` downward sync command receipt).
 
 ### [v.2.7.11] — Live Proctor Realtime Resilience, Heartbeat Coalescing & Audit Backfill
 - **Student Realtime Auto-Reconnect Watchdog ([`examProctorRealtimeService.ts`](src/services/examProctorRealtimeService.ts)):**

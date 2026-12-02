@@ -745,6 +745,29 @@
   color: #ffffff;
 }
 
+.lip-status-badge--local-only {
+  background: #b45309;
+  color: #ffffff;
+}
+
+.lip-status-badge--syncing {
+  background: #0369a1;
+  color: #ffffff;
+}
+
+.lip-tab--local-only {
+  border-color: #f59e0b;
+  color: #b45309 !important;
+  background: #fffbeb;
+  font-weight: 700;
+}
+
+.lip-tab--local-only.lip-tab--active {
+  background: #b45309 !important;
+  color: #ffffff !important;
+  border-color: #b45309;
+}
+
 .lip-status-badge--offline {
   background: #94a3b8;
   color: #ffffff;

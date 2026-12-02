@@ -2326,6 +2326,7 @@ export function StudentQuizRunner({
     isSubmitted,
     isGrading,
     isSubmitting: isSubmittingRef.current,
+    syncStatus,
     isLockedByProctor,
     lockedSince: lockedSinceMsRef.current,
     lockReason,
@@ -2348,6 +2349,7 @@ export function StudentQuizRunner({
       isSubmitted,
       isGrading,
       isSubmitting: isSubmittingRef.current,
+      syncStatus,
       isLockedByProctor,
       lockedSince: lockedSinceMsRef.current,
       lockReason,
@@ -2410,6 +2412,9 @@ export function StudentQuizRunner({
       maxViolations: s.maxViolations,
       quizCode: resolvedQuizCode,
       quizTitle: title,
+      submissionSyncStatus: isSubmittingOrFinished
+        ? (s.isGrading || s.isSubmitting ? 'syncing' : s.syncStatus)
+        : undefined,
       recentViolations: violationsList.map((v) => ({
         timestamp: v.timestamp,
         detail: v.detail,
@@ -2422,7 +2427,7 @@ export function StudentQuizRunner({
 
   // 1. Periodic Heartbeat (12-18s with randomized jitter) - Desynchronizes network traffic
   useEffect(() => {
-    if (!hasStarted) return;
+    if (!hasStarted || isSubmitted) return;
     let timeoutId: any;
     let isCancelled = false;
 
@@ -2441,7 +2446,7 @@ export function StudentQuizRunner({
       isCancelled = true;
       clearTimeout(timeoutId);
     };
-  }, [hasStarted, sendCurrentHeartbeat]);
+  }, [hasStarted, isSubmitted, sendCurrentHeartbeat]);
 
   // 2. Reactive Heartbeat — urgent state changes (submit, lock, violations, multi-monitor) go out
   //    within 400ms so invigilators see them immediately.
@@ -2455,6 +2460,7 @@ export function StudentQuizRunner({
     hasStarted,
     isSubmitted,
     isGrading,
+    syncStatus,
     isLockedByProctor,
     violations.length,
     multiMonitorDetected,

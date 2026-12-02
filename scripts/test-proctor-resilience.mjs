@@ -85,6 +85,7 @@ supabase.channel = (name, opts) => {
     handlers: [],
     subscribeCb: null,
     sent: [],
+    httpSent: [],
     on(type, filter, cb) {
       this.handlers.push({ type, filter, cb });
       return this;
@@ -97,8 +98,19 @@ supabase.channel = (name, opts) => {
       this.sent.push(msg);
       return 'ok';
     },
+    async httpSend(event, payload) {
+      this.httpSent.push({ event, payload });
+      return { success: true };
+    },
     triggerStatus(status) {
       this.subscribeCb?.(status);
+    },
+    triggerBroadcast(event, payload) {
+      for (const h of this.handlers) {
+        if (h.type === 'broadcast' && h.filter?.event === event) {
+          h.cb({ payload });
+        }
+      }
     },
   };
   createdChannels.push(ch);
@@ -129,31 +141,46 @@ const baseState = {
 };
 
 try {
-  // Test 1: Initial subscribe & initial heartbeat
+  // Test 1: Initial subscribe & unsubscribed inbox httpSend heartbeat
+  let syncRequestedCalls = 0;
   joinProctorSession(
     'TEST-101',
     baseState,
-    { onCommandReceived: () => {} },
+    {
+      onCommandReceived: () => {},
+      onSyncRequested: () => {
+        syncRequestedCalls++;
+      },
+    },
     'session-tok-1'
   );
-  check('T1: joinProctorSession creates canonical channel', createdChannels.length === 1 && createdChannels[0].name === 'exam_proctor:TEST-101');
+  check(
+    'T1: joinProctorSession creates unsubscribed inbox channel and subscribed command channel',
+    createdChannels.length === 2 &&
+      createdChannels[0].name === 'exam_proctor_inbox:TEST-101' &&
+      createdChannels[0].subscribeCb === null &&
+      createdChannels[1].name === 'exam_proctor:TEST-101' &&
+      typeof createdChannels[1].subscribeCb === 'function'
+  );
 
-  const ch1 = createdChannels[0];
+  const inboxCh = createdChannels[0];
+  const ch1 = createdChannels[1];
   ch1.triggerStatus('SUBSCRIBED');
   await Promise.resolve();
   check(
-    'T1: SUBSCRIBED emits initial student_heartbeat',
-    ch1.sent.length === 1 &&
-      ch1.sent[0].event === 'student_heartbeat' &&
-      ch1.sent[0].payload.answeredCount === 0,
-    JSON.stringify(ch1.sent)
+    'T1: SUBSCRIBED emits initial student_heartbeat via inbox httpSend (never on student command channel)',
+    inboxCh.httpSent.length === 1 &&
+      inboxCh.httpSent[0].event === 'student_heartbeat' &&
+      inboxCh.httpSent[0].payload.answeredCount === 0 &&
+      ch1.sent.length === 0,
+    JSON.stringify({ httpSent: inboxCh.httpSent, ch1Sent: ch1.sent })
   );
 
   // Test 2: CHANNEL_ERROR -> backoff -> rebuild -> flush queued & resend latest state
   const updatedState = { ...baseState, answeredCount: 5, currentIndex: 6 };
   sendStudentHeartbeat(updatedState);
   await Promise.resolve();
-  check('T2: live sendStudentHeartbeat updates ch1 (2nd message)', ch1.sent.length === 2);
+  check('T2: live sendStudentHeartbeat updates inboxCh (2nd httpSend message)', inboxCh.httpSent.length === 2);
 
   ch1.triggerStatus('CHANNEL_ERROR');
 
@@ -162,23 +189,26 @@ try {
   sendStudentHeartbeat(queuedWhileDown);
 
   timers.tick(2999);
-  check('T2: no reconnect channel created before 3000ms backoff', createdChannels.length === 1);
+  check('T2: no reconnect channel created before 3000ms backoff', createdChannels.length === 2);
 
   timers.tick(1);
   check(
-    'T2: CHANNEL_ERROR removes failed channel and creates ch2 after 3000ms backoff',
-    removedChannels.includes(ch1) && createdChannels.length === 2,
+    'T2: CHANNEL_ERROR removes failed cmd channel and creates ch2 after 3000ms backoff',
+    removedChannels.includes(ch1) && createdChannels.length === 3 && createdChannels[2].name === 'exam_proctor:TEST-101',
     `created=${createdChannels.length}, removed=${removedChannels.length}`
   );
 
-  const ch2 = createdChannels[1];
+  const ch2 = createdChannels[2];
+  const beforeReconnectCount = inboxCh.httpSent.length;
   ch2.triggerStatus('SUBSCRIBED');
   await Promise.resolve();
-  const ch2Heartbeats = ch2.sent.filter((m) => m.event === 'student_heartbeat');
+  const reconnectHeartbeats = inboxCh.httpSent.slice(beforeReconnectCount).filter((m) => m.event === 'student_heartbeat');
   check(
-    'T2: SUBSCRIBED on ch2 delivers latest answeredCount=7 state',
-    ch2Heartbeats.length >= 1 && ch2Heartbeats.every((m) => m.payload.answeredCount === 7),
-    JSON.stringify(ch2Heartbeats)
+    'T2: SUBSCRIBED on ch2 delivers latest answeredCount=7 state via inbox httpSend',
+    reconnectHeartbeats.length >= 1 &&
+      reconnectHeartbeats.every((m) => m.payload.answeredCount === 7) &&
+      ch2.sent.length === 0,
+    JSON.stringify(reconnectHeartbeats)
   );
 
   // Test 3: TIMED_OUT triggers reconnect on ch2 (reset counter was 0 after ch2 SUBSCRIBED)
@@ -186,24 +216,36 @@ try {
   timers.tick(3000);
   check(
     'T3: TIMED_OUT schedules reconnect and creates ch3',
-    removedChannels.includes(ch2) && createdChannels.length === 3
+    removedChannels.includes(ch2) && createdChannels.length === 4
   );
 
-  // Test 4 & 5: Scoped token protection + leaveProctorSession cancels pending reconnect
-  const ch3 = createdChannels[2];
+  // Test 3B: proctor_sync_request replies with jitter delay (>=250ms, not synchronous)
+  const ch3 = createdChannels[3];
   ch3.triggerStatus('SUBSCRIBED');
   await Promise.resolve();
 
-  leaveProctorSession('wrong-token');
-  check('T5: leaveProctorSession with wrong token preserves ch3', !removedChannels.includes(ch3));
+  ch3.triggerBroadcast('proctor_sync_request', { requestedAt: Date.now() });
+  check('T3B: proctor_sync_request does not fire synchronously (0ms)', syncRequestedCalls === 0);
+  timers.tick(249);
+  check('T3B: proctor_sync_request waits for jitter delay (<250ms)', syncRequestedCalls === 0);
+  timers.tick(1);
+  check('T3B: proctor_sync_request triggers callback once jitter expires', syncRequestedCalls === 1);
 
+  // Test 4 & 5: Scoped token protection + leaveProctorSession cancels pending reconnect & sync timers
+  leaveProctorSession('wrong-token');
+  check('T5: leaveProctorSession with wrong token preserves ch3 & inboxCh', !removedChannels.includes(ch3) && !removedChannels.includes(inboxCh));
+
+  ch3.triggerBroadcast('proctor_sync_request', { requestedAt: Date.now() });
   ch3.triggerStatus('CHANNEL_ERROR');
   leaveProctorSession('session-tok-1');
   timers.tick(35000);
   check(
-    'T4: leaveProctorSession with owning token cancels pending reconnect timer',
-    removedChannels.includes(ch3) && createdChannels.length === 3,
-    `created=${createdChannels.length}`
+    'T4: leaveProctorSession with owning token removes cmd+inbox channels and cancels pending timers',
+    removedChannels.includes(ch3) &&
+      removedChannels.includes(inboxCh) &&
+      createdChannels.length === 4 &&
+      syncRequestedCalls === 1,
+    `created=${createdChannels.length}, syncCalls=${syncRequestedCalls}`
   );
 } finally {
   timers.restore();
@@ -212,14 +254,39 @@ try {
   supabase.removeChannel = origRemoveChannel;
 }
 
-// Test 6: Source tripwires for progress heartbeat coalescing & audit backfill
+// Test 6: Source tripwires for progress heartbeat coalescing, post-submit stop, 45s threshold & audit backfill
 {
+  const serviceSrc = fs.readFileSync('src/services/examProctorRealtimeService.ts', 'utf8');
   const runnerSrc = fs.readFileSync('src/pages/StudentQuizRunner.tsx', 'utf8');
   const modalSrc = fs.readFileSync('src/components/LiveInvigilatorModal.tsx', 'utf8');
 
   check(
+    'T6: ProctorStudentState defines submissionSyncStatus for local-only vs cloud tracking',
+    serviceSrc.includes("submissionSyncStatus?: 'idle' | 'syncing' | 'synced' | 'offline_failed';")
+  );
+  check(
     'T6: StudentQuizRunner separates coalesced PROGRESS_HEARTBEAT_MIN_GAP_MS progress timer from 400ms urgent reactive heartbeat',
     runnerSrc.includes('PROGRESS_HEARTBEAT_MIN_GAP_MS') && runnerSrc.includes('progressHeartbeatTimerRef')
+  );
+  check(
+    'T6: StudentQuizRunner emits submissionSyncStatus and triggers reactive heartbeat on syncStatus changes',
+    runnerSrc.includes('submissionSyncStatus: isSubmittingOrFinished') &&
+      /isSubmitted,\s*isGrading,\s*syncStatus/.test(runnerSrc)
+  );
+  check(
+    'T6: StudentQuizRunner stops periodic heartbeat once isSubmitted is true',
+    /if \(!hasStarted \|\| isSubmitted\) return;/.test(runnerSrc) &&
+      /\[hasStarted,\s*isSubmitted,\s*sendCurrentHeartbeat\]/.test(runnerSrc)
+  );
+  check(
+    'T6: LiveInvigilatorModal keeps 45s (45000ms) offline threshold intact',
+    modalSrc.includes('now - s.lastHeartbeat > 45000')
+  );
+  check(
+    'T6: LiveInvigilatorModal renders LOCAL ONLY badge and marks cloud/ingested rows synced',
+    modalSrc.includes('⚠️ LOCAL ONLY') &&
+      modalSrc.includes("submissionSyncStatus: 'synced'") &&
+      modalSrc.includes("activeFilter === 'local_only'")
   );
   check(
     'T6: LiveInvigilatorModal wires buildAuditPresenceRows with auditPlaceholder=true and periodic syncAuditTrail',
