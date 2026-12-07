@@ -160,6 +160,11 @@ export function isChemicalEquivalent(studentAnswer: string, targetAnswer: string
   const cleanStudent = studentAnswer.trim();
   const cleanTarget = targetAnswer.trim();
 
+  // Pure numbers or numeric-with-unit values (e.g. "-1" vs "1", "-5 cm" vs "5 cm")
+  // are never chemical formulas/names; they must be evaluated strictly by isNumericEquivalent.
+  if (!/[a-zA-Z]/.test(cleanStudent) || !/[a-zA-Z]/.test(cleanTarget)) return false;
+  if (parseNumericWithUnit(cleanStudent) !== null || parseNumericWithUnit(cleanTarget) !== null) return false;
+
   // Direct exact or case-insensitive match
   if (cleanStudent.toLowerCase() === cleanTarget.toLowerCase()) return true;
 
@@ -326,6 +331,7 @@ export function getLevenshteinDistance(a: string, b: string): number {
 
 export function isKeywordMatch(studentAnswer: string, acceptableKeywords: string[]): boolean {
   if (!studentAnswer || !acceptableKeywords || acceptableKeywords.length === 0) return false;
+  if (parseNumericWithUnit(studentAnswer) !== null) return false;
 
   const isAr = isArabicText(studentAnswer) || acceptableKeywords.some(isArabicText);
   const prep = (s: string) => {
@@ -339,6 +345,7 @@ export function isKeywordMatch(studentAnswer: string, acceptableKeywords: string
   const cleanStudent = prep(studentAnswer);
 
   for (const keyword of acceptableKeywords) {
+    if (parseNumericWithUnit(keyword) !== null) continue;
     const cleanKey = prep(keyword);
 
     // Exact match
@@ -1108,12 +1115,41 @@ export function resolveQuestionModelAnswer(question: Question, subIndex?: number
     }
   }
 
-  if (typeof question.mark_scheme === 'string') return question.mark_scheme;
-  if (Array.isArray(question.mark_scheme?.acceptable_answers) && question.mark_scheme.acceptable_answers.length > 0) {
-    return question.mark_scheme.acceptable_answers.join('; ');
+  if (subIndex !== undefined && question.sub_questions?.[subIndex]) {
+    const sqMs: any = question.sub_questions[subIndex].mark_scheme;
+    if (typeof sqMs === 'string' && sqMs.trim()) return sqMs.trim();
+    if (Array.isArray(sqMs?.acceptable_answers) && sqMs.acceptable_answers.length > 0) {
+      return sqMs.acceptable_answers.join('; ');
+    }
+    if (Array.isArray(sqMs?.marking_points) && sqMs.marking_points.length > 0) {
+      return sqMs.marking_points.join('; ');
+    }
+    return 'See mark scheme';
   }
-  if (Array.isArray(question.mark_scheme?.marking_points) && question.mark_scheme.marking_points.length > 0) {
-    return question.mark_scheme.marking_points.join('; ');
+
+  const qMs: any = question.mark_scheme;
+  if (typeof qMs === 'string' && qMs.trim()) {
+    return qMs.trim();
+  }
+  if (Array.isArray(qMs?.acceptable_answers) && qMs.acceptable_answers.length > 0) {
+    return qMs.acceptable_answers.join('; ');
+  }
+  if (Array.isArray(qMs?.marking_points) && qMs.marking_points.length > 0) {
+    return qMs.marking_points.join('; ');
+  }
+
+  if (Array.isArray(question.sub_questions) && question.sub_questions.length > 0) {
+    const partLines: string[] = [];
+    question.sub_questions.forEach((sq, idx) => {
+      const resolved = resolveQuestionModelAnswer(question, idx);
+      if (resolved && resolved !== 'See mark scheme') {
+        const cleanSubId = String(sq.sub_id || (sq as any).id || String.fromCharCode(97 + idx)).replace(/^\(+|\)+$/g, '').trim();
+        partLines.push(`(${cleanSubId}) ${resolved}`);
+      }
+    });
+    if (partLines.length > 0) {
+      return partLines.join('\n');
+    }
   }
 
   return 'See mark scheme';
@@ -1668,6 +1704,25 @@ export function gradeDeterministicAnswer(
           acceptedAnswers: acceptableList,
         };
       }
+    }
+
+    const allTargetsNumeric =
+      acceptableList.length > 0 &&
+      acceptableList.every((t) => {
+        const cleaned = cleanMarkSchemeClause(t).target || t;
+        return parseNumericWithUnit(cleaned) !== null;
+      });
+    if (allTargetsNumeric) {
+      return {
+        isHandled: true,
+        earnedMarks: 0,
+        maxMarks,
+        isCorrect: false,
+        matchType: 'numeric',
+        feedback: `✗ Incorrect numerical value: ${rawAnswerStr} (expected ${cleanMarkSchemeClause(acceptableList[0]).target || acceptableList[0]})`,
+        matchedCriteria: [],
+        acceptedAnswers: acceptableList,
+      };
     }
   }
 

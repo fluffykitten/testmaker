@@ -1,9 +1,9 @@
 # ICM Exam Platform
 
-**Version `2.7.14`** · Cambridge International Assessment Authoring, Proctoring & Diagnostic Suite  
+**Version `2.7.15`** · Cambridge International Assessment Authoring, Proctoring & Diagnostic Suite  
 Built for **Insan Cendekia Madani (ICM)** · Compatible with Web, Android, and iOS via Capacitor
 
-[![Version](https://img.shields.io/badge/version-2.7.14-0f4c81.svg)](#changelog)
+[![Version](https://img.shields.io/badge/version-2.7.15-0f4c81.svg)](#changelog)
 [![React](https://img.shields.io/badge/React-19-149eca.svg)](https://react.dev/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5-3178c6.svg)](https://www.typescriptlang.org/)
 [![Supabase](https://img.shields.io/badge/Supabase-Postgres%20%2B%20RLS-3ecf8e.svg)](https://supabase.com/)
@@ -170,6 +170,14 @@ Run the SQL files inside `supabase/migrations/` **in numerical order (`001` thro
 ---
 
 ## Changelog
+
+### [v.2.7.15] — Numeric Sign Grading Hardening, Multi-Part Model Answers & Sheets CORS Fix
+- **Signed & Decimal Numeric Grading Hardening ([`deterministicGradingService.ts`](src/services/deterministicGradingService.ts), [`scripts/test-numeric-sign-grading.mjs`](scripts/test-numeric-sign-grading.mjs)):**
+  - Guarded `isChemicalEquivalent` and `isKeywordMatch` against pure numbers and numeric-with-unit strings so minus signs and decimal points (`-1` vs `1`, `1.5` vs `15`, `-10 cm` vs `10 cm`) are never stripped by punctuation normalization, and made `isNumericEquivalent` mismatches authoritative (`0` marks).
+- **Per-Part & Multi-Part Model Answers ([`deterministicGradingService.ts`](src/services/deterministicGradingService.ts), [`QuizResultsModal.tsx`](src/components/QuizResultsModal.tsx)):**
+  - Updated `resolveQuestionModelAnswer` to read sub-question `mark_scheme` entries directly (`(a) ...\n(b) ...` for parent/student/export views) and rendered concise `Model Answer:` lines inside each Part card in `QuizResultsModal` instead of a redundant bottom `"See mark scheme"` box.
+- **Google Sheets Edge Function CORS Fix ([`sync-google-sheet`](supabase/functions/sync-google-sheet/index.ts)):**
+  - Added `x-teacher-session` to `Access-Control-Allow-Headers` and `Access-Control-Allow-Methods: POST, OPTIONS` so browser preflight requests succeed cleanly.
 
 ### [v.2.7.14] — Live Google Sheets Sync for Exam Results
 - **Database Queue Trigger & 30s Scheduler ([`041_google_sheets_live_sync.sql`](supabase/migrations/041_google_sheets_live_sync.sql)):**

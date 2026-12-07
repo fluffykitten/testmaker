@@ -2609,6 +2609,7 @@ export function QuizResultsModal({ quiz, onClose }: QuizResultsModalProps) {
                                     ? Number(editSubMarksInput[sIdx] ?? sub.earnedMarks ?? 0)
                                     : Number(sub.earnedMarks ?? 0);
                                   const isSubFullMarks = activeSubMark >= subMax;
+                                  const subModelAnswer = masterQuestion ? resolveQuestionModelAnswer(masterQuestion, sIdx) : '';
 
                                   return (
                                     <div
@@ -2688,6 +2689,14 @@ export function QuizResultsModal({ quiz, onClose }: QuizResultsModalProps) {
                                           <ExamMathText content={formatCandidateAnswer(sub.studentAnswer)} />
                                         </strong>
                                       </div>
+                                      {subModelAnswer && subModelAnswer !== 'See mark scheme' && (
+                                        <div style={{ color: 'var(--color-text-secondary)', marginTop: 3 }}>
+                                          Model Answer:{' '}
+                                          <strong style={{ color: '#15803d' }}>
+                                            <ExamMathText content={subModelAnswer} />
+                                          </strong>
+                                        </div>
+                                      )}
                                       {sub.feedback && (
                                         <div style={{ fontSize: '0.75rem', color: isSubFullMarks ? '#16a34a' : 'var(--color-text-secondary)', marginTop: 3 }}>
                                           <ExamMathText content={sub.feedback} />
@@ -2713,7 +2722,7 @@ export function QuizResultsModal({ quiz, onClose }: QuizResultsModalProps) {
                               </div>
                             )}
 
-                            {displayCorrectAnswer && (
+                            {displayCorrectAnswer && !(qr.subQuestionResults && qr.subQuestionResults.length > 0) && (
                               <div className="ans-block">
                                 <span className="ans-lbl">Model Solution / Correct Answer:</span>
                                 <div className="ans-val model-text">
