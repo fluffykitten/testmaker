@@ -59,6 +59,9 @@ import {
 } from '../utils/gradeThresholdUtils';
 import { savePublishedQuiz } from '../services/quizManagerService';
 import { getTopicMasteryTiers, loadAndSyncTopicMasteryTiers } from '../lib/settings';
+import { GoogleSheetsSyncModal } from './GoogleSheetsSyncModal';
+import { getQuizSheetLink } from '../services/googleSheetsSyncService';
+import type { QuizSheetLink } from '../lib/googleSheetsSyncUtils';
 import './QuizResultsModal.css';
 
 interface QuizResultsModalProps {
@@ -101,6 +104,8 @@ export function QuizResultsModal({ quiz, onClose }: QuizResultsModalProps) {
   const [sortBy, setSortBy] = useState<'score-desc' | 'score-asc' | 'name-asc' | 'strikes-desc'>('score-desc');
   const [showMarkSchemeInReports, setShowMarkSchemeInReports] = useState<boolean>(true);
   const [isExportMenuOpen, setIsExportMenuOpen] = useState<boolean>(false);
+  const [isGoogleSheetsModalOpen, setIsGoogleSheetsModalOpen] = useState<boolean>(false);
+  const [quizSheetLink, setQuizSheetLink] = useState<QuizSheetLink | null>(null);
   const [isBatchExcelExporting, setIsBatchExcelExporting] = useState<boolean>(false);
   const [batchExcelProgress, setBatchExcelProgress] = useState<{ completed: number; total: number } | null>(null);
   const exportMenuRef = useRef<HTMLDivElement>(null);
@@ -156,6 +161,16 @@ export function QuizResultsModal({ quiz, onClose }: QuizResultsModalProps) {
     message: string;
   }>({ isOpen: false, type: 'single', title: '', message: '' });
   const [isDeleting, setIsDeleting] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    getQuizSheetLink(currentQuiz.id).then((link) => {
+      if (!cancelled) setQuizSheetLink(link);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [currentQuiz.id]);
 
   // Candidate Inspection & Forensic Telemetry State
   const [expandedRevisions, setExpandedRevisions] = useState<Record<string, boolean>>({});
@@ -1520,6 +1535,27 @@ export function QuizResultsModal({ quiz, onClose }: QuizResultsModalProps) {
                         </div>
                       </button>
 
+                      <button
+                        type="button"
+                        className="qrm-popover-item"
+                        onClick={() => {
+                          setIsExportMenuOpen(false);
+                          setIsGoogleSheetsModalOpen(true);
+                        }}
+                      >
+                        <span className="qrm-popover-icon excel">📊</span>
+                        <div className="qrm-popover-item-text">
+                          <strong>Google Sheets Live Sync</strong>
+                          <span>
+                            {quizSheetLink
+                              ? quizSheetLink.lastError
+                                ? 'Sync error — click to inspect'
+                                : 'Connected — auto-updates live'
+                              : 'Link Sheet for auto-updating results'}
+                          </span>
+                        </div>
+                      </button>
+
                       <div className="qrm-popover-divider" />
                     </>
                   )}
@@ -1873,6 +1909,20 @@ export function QuizResultsModal({ quiz, onClose }: QuizResultsModalProps) {
                         onClick={handleExportAllExcel}
                       >
                         📗 Export Excel (.xlsx)
+                      </button>
+                      <button
+                        type="button"
+                        className="qrm-btn-main qrm-btn-main-class"
+                        onClick={() => setIsGoogleSheetsModalOpen(true)}
+                        title="Connect & auto-sync live results to Google Sheets"
+                      >
+                        {quizSheetLink
+                          ? quizSheetLink.lastError
+                            ? '⚠️ Sheet Error'
+                            : quizSheetLink.needsSync
+                              ? '🔄 Sheet Syncing...'
+                              : '🟢 Sheet Synced'
+                          : '📊 Google Sheets'}
                       </button>
                     </div>
                   )}
@@ -3018,6 +3068,17 @@ export function QuizResultsModal({ quiz, onClose }: QuizResultsModalProps) {
         isDeleting={isDeleting}
         onConfirm={handleConfirmDelete}
         onCancel={() => setDeleteModalState((s) => ({ ...s, isOpen: false }))}
+      />
+
+      {/* Live Google Sheets Sync Modal */}
+      <GoogleSheetsSyncModal
+        isOpen={isGoogleSheetsModalOpen}
+        quizId={currentQuiz.id}
+        quizCode={currentQuiz.quizCode}
+        quizTitle={currentQuiz.title}
+        existingLink={quizSheetLink}
+        onLinkUpdated={setQuizSheetLink}
+        onClose={() => setIsGoogleSheetsModalOpen(false)}
       />
     </div>,
     document.body

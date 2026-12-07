@@ -1,9 +1,9 @@
 # ICM Exam Platform
 
-**Version `2.7.13`** · Cambridge International Assessment Authoring, Proctoring & Diagnostic Suite  
+**Version `2.7.14`** · Cambridge International Assessment Authoring, Proctoring & Diagnostic Suite  
 Built for **Insan Cendekia Madani (ICM)** · Compatible with Web, Android, and iOS via Capacitor
 
-[![Version](https://img.shields.io/badge/version-2.7.13-0f4c81.svg)](#changelog)
+[![Version](https://img.shields.io/badge/version-2.7.14-0f4c81.svg)](#changelog)
 [![React](https://img.shields.io/badge/React-19-149eca.svg)](https://react.dev/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5-3178c6.svg)](https://www.typescriptlang.org/)
 [![Supabase](https://img.shields.io/badge/Supabase-Postgres%20%2B%20RLS-3ecf8e.svg)](https://supabase.com/)
@@ -170,6 +170,14 @@ Run the SQL files inside `supabase/migrations/` **in numerical order (`001` thro
 ---
 
 ## Changelog
+
+### [v.2.7.14] — Live Google Sheets Sync for Exam Results
+- **Database Queue Trigger & 30s Scheduler ([`041_google_sheets_live_sync.sql`](supabase/migrations/041_google_sheets_live_sync.sql)):**
+  - Added `public.quiz_sheet_links` with teacher-only RLS (`is_authenticated_teacher()`) and `trg_quiz_submissions_mark_sheet_dirty` trigger (`AFTER INSERT OR UPDATE OR DELETE`) so new submissions, manual mark overrides, bulk MCQ regrades, and deletions coalesce into one dirty queue flushed every 30 seconds via `pg_cron` + `pg_net`.
+- **Supabase Edge Function ([`sync-google-sheet`](supabase/functions/sync-google-sheet/index.ts)):**
+  - Authenticates via a Google Service Account (`GOOGLE_SHEETS_SERVICE_ACCOUNT_JSON` secret) and writes to Google Sheets API v4 using bounded **managed-columns sync** (`A1:N` for `Executive Gradebook`, plus optional `Item Analysis`, `Response Matrix`, `Written Responses`, and `Proctoring Log`), leaving custom teacher columns to the right untouched.
+- **Results UI & Unit Tests ([`GoogleSheetsSyncModal.tsx`](src/components/GoogleSheetsSyncModal.tsx), [`QuizResultsModal.tsx`](src/components/QuizResultsModal.tsx), [`scripts/test-google-sheets-sync.mjs`](scripts/test-google-sheets-sync.mjs)):**
+  - Added **📊 Google Sheets Live Sync** setup modal (Copy Bot Email, Test Access, optional Tab Prefix for shared master workbooks, selectable tabs, Sync Now, and Open Sheet) plus status pill in `QuizResultsModal` and 7 automated unit/tripwire checks (`npm run test:google-sheets-sync`).
 
 ### [v.2.7.13] — Fix Stuck Uploading Badge & Tune Proctor Heartbeat Cadence
 - **Post-Submit Sync Status Precedence ([`StudentQuizRunner.tsx`](src/pages/StudentQuizRunner.tsx)):**
