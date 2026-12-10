@@ -23,6 +23,14 @@ const DEFAULT_TABS = {
 
 let cachedToken: { accessToken: string; expiresAtMs: number; clientEmail: string } | null = null;
 
+function roundMark(value: unknown, maxDecimals = 2): number {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return 0;
+  const factor = 10 ** maxDecimals;
+  const rounded = Math.round((num + Number.EPSILON) * factor) / factor;
+  return Object.is(rounded, -0) ? 0 : rounded;
+}
+
 function jsonResponse(payload: unknown, status = 200): Response {
   return new Response(JSON.stringify(payload), {
     status,
@@ -254,11 +262,11 @@ function buildTabsPayload(
         String(sub.student_class || ""),
         String(sub.candidate_number || ""),
         String(sub.status || "submitted"),
-        Number(sub.score) || 0,
-        Number(sub.total_marks) || 0,
+        roundMark(sub.score),
+        roundMark(sub.total_marks),
         Number(pct.toFixed(1)),
         deriveGrade(pct, quizMeta.gradeThresholds),
-        Number(sub.teacher_adjusted_marks) || 0,
+        roundMark(sub.teacher_adjusted_marks),
         Number(sub.violations_count) || 0,
         Number(sub.duration_seconds) || 0,
         formatIsoDisplay(sub.submitted_at),
@@ -300,7 +308,7 @@ function buildTabsPayload(
           correctCount: 0,
         };
         existing.count += 1;
-        existing.earnedSum += Number(qr?.earnedMarks) || 0;
+        existing.earnedSum = roundMark(existing.earnedSum + roundMark(qr?.earnedMarks));
         if (qr?.isCorrect) existing.correctCount += 1;
         if (qr?.maxMarks) existing.maxMarks = Math.max(existing.maxMarks, Number(qr.maxMarks));
         itemStats.set(key, existing);
@@ -338,12 +346,12 @@ function buildTabsPayload(
       const qResults = Array.isArray(sub.question_results) ? sub.question_results : [];
       const marksByLabel = new Map<string, number | string>();
       qResults.forEach((qr: any, idx: number) => {
-        marksByLabel.set(`Q${qr?.questionNumber || idx + 1}`, Number(qr?.earnedMarks) || 0);
+        marksByLabel.set(`Q${qr?.questionNumber || idx + 1}`, roundMark(qr?.earnedMarks));
       });
       rows.push([
         String(sub.student_name || "Candidate"),
         String(sub.student_class || ""),
-        Number(sub.score) || 0,
+        roundMark(sub.score),
         ...qLabels.map((lbl) => marksByLabel.get(lbl) ?? ""),
       ]);
     });
@@ -380,8 +388,8 @@ function buildTabsPayload(
           `Q${qr?.questionNumber || idx + 1}`,
           style,
           stringifyAnswer(qr?.studentAnswer),
-          Number(qr?.earnedMarks) || 0,
-          Number(qr?.maxMarks) || 0,
+          roundMark(qr?.earnedMarks),
+          roundMark(qr?.maxMarks),
           String(qr?.aiFeedback || ""),
           String(sub.teacher_notes || ""),
         ]);

@@ -1821,3 +1821,182 @@
   background: #0f172a;
   border-color: rgba(129, 140, 248, 0.45);
 }
+
+/* ─── 1-Page Student Report Card Layout Settings ────────────────────────── */
+
+.adv-report-layout-badge {
+  font-size: 0.72rem;
+  font-weight: 800;
+  padding: 3px 10px;
+  border-radius: 9999px;
+  background: var(--color-primary-50, #eef2ff);
+  color: var(--color-primary-700, #4338ca);
+  border: 1px solid var(--color-primary-200, #c7d2fe);
+}
+
+.adv-report-layout-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1.25rem;
+}
+
+.adv-report-layout-group {
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.adv-report-layout-label {
+  font-size: 0.78rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--color-text-secondary, #475569);
+}
+
+.adv-report-option-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+}
+
+.adv-report-option-btn {
+  text-align: left;
+  width: 100%;
+  padding: 0.75rem 0.9rem;
+  border-radius: 12px;
+  border: 1.5px solid var(--color-border, #cbd5e1);
+  background: var(--color-surface-elevated, #f8fafc);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.adv-report-option-btn:hover {
+  border-color: var(--color-primary-400, #818cf8);
+}
+
+.adv-report-option-btn:focus-visible {
+  outline: 2px solid var(--color-primary-600, #4f46e5);
+  outline-offset: 2px;
+}
+
+.adv-report-option-btn.is-selected {
+  border-color: var(--color-primary-600, #4f46e5);
+  background: var(--color-primary-50, #eef2ff);
+}
+
+.adv-report-option-title {
+  font-size: 0.88rem;
+  font-weight: 700;
+  color: var(--color-text-primary, #0f172a);
+}
+
+.adv-report-option-desc {
+  font-size: 0.78rem;
+  line-height: 1.4;
+  color: var(--color-text-secondary, #475569);
+}
+
+.adv-report-threshold-box {
+  margin-top: 0.35rem;
+  padding: 0.8rem 0.9rem;
+  border-radius: 12px;
+  border: 1px solid var(--color-border, #e2e8f0);
+  background: var(--color-surface-elevated, #f8fafc);
+}
+
+.adv-report-threshold-label {
+  display: block;
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--color-text-primary, #0f172a);
+  margin-bottom: 0.45rem;
+}
+
+.adv-report-threshold-row {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.adv-report-threshold-input {
+  width: 84px;
+  flex-shrink: 0;
+  text-align: center;
+  font-weight: 800;
+}
+
+.adv-report-threshold-hint {
+  font-size: 0.78rem;
+  color: var(--color-text-secondary, #475569);
+  line-height: 1.4;
+}
+
+.adv-report-status-note {
+  margin-top: 1rem;
+  padding: 0.65rem 0.9rem;
+  border-radius: 10px;
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+
+.adv-report-status-note.is-ok {
+  background: #f0fdf4;
+  border: 1px solid #86efac;
+  color: #166534;
+}
+
+.adv-report-status-note.is-warn {
+  background: #fffbeb;
+  border: 1px solid #fcd34d;
+  color: #92400e;
+}
+
+[data-theme='dark'] .adv-report-layout-badge {
+  background: rgba(99, 102, 241, 0.2);
+  color: #c7d2fe;
+  border-color: rgba(129, 140, 248, 0.4);
+}
+
+[data-theme='dark'] .adv-report-option-btn,
+[data-theme='dark'] .adv-report-threshold-box {
+  background: rgba(15, 23, 42, 0.55);
+  border-color: #334155;
+}
+
+[data-theme='dark'] .adv-report-option-btn.is-selected {
+  background: rgba(79, 70, 229, 0.22);
+  border-color: #818cf8;
+}
+
+[data-theme='dark'] .adv-report-option-title,
+[data-theme='dark'] .adv-report-threshold-label {
+  color: #f8fafc;
+}
+
+[data-theme='dark'] .adv-report-option-desc,
+[data-theme='dark'] .adv-report-threshold-hint,
+[data-theme='dark'] .adv-report-layout-label {
+  color: #cbd5e1;
+}
+
+[data-theme='dark'] .adv-report-status-note.is-ok {
+  background: rgba(22, 101, 52, 0.25);
+  border-color: rgba(134, 239, 172, 0.4);
+  color: #bbf7d0;
+}
+
+[data-theme='dark'] .adv-report-status-note.is-warn {
+  background: rgba(146, 64, 14, 0.25);
+  border-color: rgba(252, 211, 77, 0.4);
+  color: #fde68a;
+}
+
+@media (max-width: 900px) {
+  .adv-report-layout-grid {
+    grid-template-columns: 1fr;
+  }
+}

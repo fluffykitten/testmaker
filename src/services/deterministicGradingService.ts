@@ -12,6 +12,7 @@ import {
 } from '../lib/dataTableUtils.ts';
 import { hasInlineGaps, parseGapSegments } from '../lib/inlineGapParser.ts';
 import { hasAnyOptionDiagrams, stripInlineMarkdownImage } from '../utils/questionDiagramUtils.ts';
+import { roundMark } from '../utils/markFormatUtils.ts';
 import type { Question } from '../types/database';
 import type { StudentSubmission, QuestionSubmissionResult } from './quizSubmissionService';
 
@@ -1964,20 +1965,21 @@ export function gradeSubmissionDeterministically(
         const det = gradeDeterministicAnswer(subAns, q, sqIdx);
         const kept = chooseRegradeMarks(det, previousSub);
         if (kept.preserved && previousSub) preservedCount++;
-        totalSubEarned += kept.earnedMarks;
+        const roundedSubEarned = roundMark(kept.earnedMarks);
+        totalSubEarned = roundMark(totalSubEarned + roundedSubEarned);
         subResults.push({
           ...(previousSub || {}),
           subId: sq.sub_id,
           questionText: sq.question_text,
           studentAnswer: subAns,
-          earnedMarks: kept.earnedMarks,
+          earnedMarks: roundedSubEarned,
           maxMarks: subMarks,
           isCorrect: kept.isCorrect,
           feedback: kept.feedback ?? det.feedback,
           manualOverride: previousSub?.manualOverride,
         });
       }
-      qEarned = Math.min(totalSubEarned, qMarks);
+      qEarned = roundMark(Math.min(totalSubEarned, qMarks));
       isCorrect = qEarned === qMarks;
       feedback = prevResult?.aiFeedback === 'Awaiting examiner AI evaluation' ? undefined : prevResult?.aiFeedback;
       const anyManualSub = subResults.some((sr) => Boolean(sr.manualOverride));
@@ -1986,8 +1988,8 @@ export function gradeSubmissionDeterministically(
       );
       gradingMethod = keepParentManual ? 'teacher' : (prevResult?.gradingMethod || 'deterministic');
 
-      earnedMarks += qEarned;
-      topicBreakdown[top].earnedMarks += qEarned;
+      earnedMarks = roundMark(earnedMarks + qEarned);
+      topicBreakdown[top].earnedMarks = roundMark(topicBreakdown[top].earnedMarks + qEarned);
 
       qResults.push({
         ...(prevResult || {}),
@@ -2037,7 +2039,7 @@ export function gradeSubmissionDeterministically(
 
       if ((isManualQuestion || (onlyUnresolved && !isQuestionUnresolved)) && prevResult) {
         preservedCount++;
-        qEarned = Number(prevResult.earnedMarks) || 0;
+        qEarned = roundMark(prevResult.earnedMarks);
         isCorrect = Boolean(prevResult.isCorrect);
         feedback = prevResult.aiFeedback;
         gradingMethod = isManualQuestion
@@ -2047,7 +2049,7 @@ export function gradeSubmissionDeterministically(
         const det = gradeDeterministicAnswer(userAns, q);
         const kept = chooseRegradeMarks(det, prevResult);
         if (kept.preserved && prevResult) preservedCount++;
-        qEarned = kept.earnedMarks;
+        qEarned = roundMark(kept.earnedMarks);
         isCorrect = kept.isCorrect;
         feedback = kept.feedback;
         gradingMethod = kept.preserved
@@ -2055,8 +2057,8 @@ export function gradeSubmissionDeterministically(
           : (det.matchType === 'mcq' ? 'mcq' : 'deterministic');
       }
 
-      earnedMarks += qEarned;
-      topicBreakdown[top].earnedMarks += qEarned;
+      earnedMarks = roundMark(earnedMarks + qEarned);
+      topicBreakdown[top].earnedMarks = roundMark(topicBreakdown[top].earnedMarks + qEarned);
 
       qResults.push({
         ...(prevResult || {}),
@@ -2093,7 +2095,7 @@ export function gradeSubmissionDeterministically(
   );
 
   const hasManualTotalOverride = Boolean(sub.forensics?.manualTotalScoreOverride);
-  const finalScore = hasManualTotalOverride ? (Number(sub.score) || 0) : earnedMarks;
+  const finalScore = hasManualTotalOverride ? roundMark(sub.score) : roundMark(earnedMarks);
   const finalTopicBreakdown = hasManualTotalOverride && sub.topicBreakdown ? sub.topicBreakdown : topicBreakdown;
   const totalQuizMarks = quizTotalMarks || sub.totalMarks;
   const nextPercentage = totalQuizMarks > 0 ? Math.round((finalScore / totalQuizMarks) * 100) : 100;

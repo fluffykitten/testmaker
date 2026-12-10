@@ -6,6 +6,7 @@
 import ExcelJS from 'exceljs';
 import JSZip from 'jszip';
 import { deriveGradeFromPercentage, type GradeThresholds } from '../utils/gradeThresholdUtils';
+import { roundMark, formatMark } from '../utils/markFormatUtils';
 import { DEFAULT_SCHOOL_LOGO, DEFAULT_CAMBRIDGE_LOGO } from '../assets/logoConstants';
 import {
   computeSubmissionTopicMastery,
@@ -696,10 +697,10 @@ export async function exportAllSubmissionsExcelICM(
     const rowData = [
       idx + 1,
       sanitizeSpreadsheetCell(s.studentName),
-      sanitizeSpreadsheetCell(s.studentClass || 'General'),
+      s.studentClass ? sanitizeSpreadsheetCell(s.studentClass) : sanitizeSpreadsheetCell('General'),
       sanitizeSpreadsheetCell(s.candidateNumber || '-'),
-      s.score,
-      s.totalMarks || totalMarks,
+      roundMark(s.score),
+      roundMark(s.totalMarks || totalMarks),
       p / 100, // Stored as decimal for native Excel percentage formatting
       grade,
       durationFmt,
@@ -966,7 +967,7 @@ export async function exportAllSubmissionsExcelICM(
         const cell = row.getCell(colNum);
         const qr = sub.questionResults?.find((r) => (r.questionId || `q_${r.questionNumber}`) === q.questionId);
 
-        const earned = qr ? qr.earnedMarks : 0;
+        const earned = qr ? roundMark(qr.earnedMarks) : 0;
         const isCorrect = qr ? qr.isCorrect || (qr.earnedMarks >= qr.maxMarks) : false;
 
         cell.value = earned;
@@ -988,7 +989,7 @@ export async function exportAllSubmissionsExcelICM(
 
       // Score and %
       const cellScore = row.getCell(totScoreCol);
-      cellScore.value = sub.score;
+      cellScore.value = roundMark(sub.score);
       cellScore.alignment = { horizontal: 'right', vertical: 'middle' };
       cellScore.font = { name: 'Segoe UI', size: 9.5, bold: true };
       cellScore.border = BORDER_THIN;
@@ -1075,8 +1076,8 @@ export async function exportAllSubmissionsExcelICM(
             studentClass: sub.studentClass || 'General',
             qLabel,
             partLabel: sr.subId || `(${String.fromCharCode(97 + sIdx)})`,
-            earnedMarks: Number(sr.earnedMarks) || 0,
-            maxMarks: Number(sr.maxMarks) || 1,
+            earnedMarks: roundMark(sr.earnedMarks),
+            maxMarks: roundMark(sr.maxMarks || 1),
             answerText: formatCandidateAnswer(sr.studentAnswer, undefined, qr.gradingMethod, false),
             feedbackText: sr.feedback || '-',
           });
@@ -1087,8 +1088,8 @@ export async function exportAllSubmissionsExcelICM(
           studentClass: sub.studentClass || 'General',
           qLabel,
           partLabel: '-',
-          earnedMarks: Number(qr.earnedMarks) || 0,
-          maxMarks: Number(qr.maxMarks) || 1,
+          earnedMarks: roundMark(qr.earnedMarks),
+          maxMarks: roundMark(qr.maxMarks || 1),
           answerText: formatCandidateAnswer(qr.studentAnswer, undefined, qr.gradingMethod, false),
           feedbackText: qr.aiFeedback || '-',
         });
@@ -1367,7 +1368,7 @@ export function buildSingleSubmissionWorkbookICM(
       leftLabel: 'Candidate Name',
       leftVal: sanitizeSpreadsheetCell(submission.studentName),
       rightLabel: 'Score Earned',
-      rightVal: `${submission.score} / ${submission.totalMarks}`,
+      rightVal: `${formatMark(submission.score)} / ${formatMark(submission.totalMarks)}`,
     },
     {
       leftLabel: 'Candidate # / Seat',
@@ -1508,8 +1509,8 @@ export function buildSingleSubmissionWorkbookICM(
       const vals: Array<string | number> = [
         sanitizeSpreadsheetCell(entry.topic),
         sanitizeSpreadsheetCell(entry.questionNumbers.length > 0 ? entry.questionNumbers.join(', ') : '-'),
-        entry.earnedMarks,
-        entry.totalMarks,
+        roundMark(entry.earnedMarks),
+        roundMark(entry.totalMarks),
         entry.totalMarks > 0 ? entry.percentage / 100 : 0,
         sanitizeSpreadsheetCell(entry.tier.label),
       ];
@@ -1594,7 +1595,7 @@ export function buildSingleSubmissionWorkbookICM(
       const tone = getMasteryToneStyle(entry.tier.color);
 
       totalItems += entry.questionCount;
-      totalEarnedSum += entry.earnedMarks;
+      totalEarnedSum = roundMark(totalEarnedSum + roundMark(entry.earnedMarks));
       totalMaxSum += entry.totalMarks;
 
       const guidance = entry.tier.recommendation || '-';
@@ -1602,8 +1603,8 @@ export function buildSingleSubmissionWorkbookICM(
         sanitizeSpreadsheetCell(entry.topic),
         sanitizeSpreadsheetCell(entry.questionNumbers.length > 0 ? entry.questionNumbers.join(', ') : '-'),
         entry.questionCount > 0 ? entry.questionCount : '-',
-        entry.earnedMarks,
-        entry.totalMarks,
+        roundMark(entry.earnedMarks),
+        roundMark(entry.totalMarks),
         entry.totalMarks > 0 ? entry.percentage / 100 : 0,
         sanitizeSpreadsheetCell(entry.tier.label),
         sanitizeSpreadsheetCell(guidance),
@@ -1727,7 +1728,7 @@ export function buildSingleSubmissionWorkbookICM(
       const vals = [
         `Q${qr.questionNumber || idx + 1}`,
         sanitizeSpreadsheetCell(qr.topic || 'General'),
-        `${qr.earnedMarks} / ${qr.maxMarks}`,
+        `${formatMark(qr.earnedMarks)} / ${formatMark(qr.maxMarks)}`,
         qr.isCorrect ? 'Correct ✓' : 'Incorrect ✗',
         sanitizeSpreadsheetCell(candAns),
         sanitizeSpreadsheetCell(modelSol),

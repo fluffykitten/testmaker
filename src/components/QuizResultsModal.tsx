@@ -58,10 +58,15 @@ import {
   type GradeLetter,
 } from '../utils/gradeThresholdUtils';
 import { savePublishedQuiz } from '../services/quizManagerService';
-import { getTopicMasteryTiers, loadAndSyncTopicMasteryTiers } from '../lib/settings';
+import {
+  getTopicMasteryTiers,
+  loadAndSyncTopicMasteryTiers,
+  loadAndSyncOnePageReportLayoutSettings,
+} from '../lib/settings';
 import { GoogleSheetsSyncModal } from './GoogleSheetsSyncModal';
 import { getQuizSheetLink } from '../services/googleSheetsSyncService';
 import type { QuizSheetLink } from '../lib/googleSheetsSyncUtils';
+import { roundMark, formatMark } from '../utils/markFormatUtils';
 import './QuizResultsModal.css';
 
 interface QuizResultsModalProps {
@@ -79,6 +84,10 @@ export function QuizResultsModal({ quiz, onClose }: QuizResultsModalProps) {
     setCurrentQuiz(quiz);
     effectiveTotalMarksRef.current = quiz.totalMarks;
   }, [quiz]);
+
+  useEffect(() => {
+    loadAndSyncOnePageReportLayoutSettings().catch(() => {});
+  }, []);
 
   const handleUpdateGradeThresholds = async (gradeThresholds: GradeThresholds) => {
     const updated: PublishedQuiz = { ...currentQuiz, gradeThresholds };
@@ -764,7 +773,7 @@ export function QuizResultsModal({ quiz, onClose }: QuizResultsModalProps) {
                   text: `Evaluating ${sub.studentName}: Question ${idx + 1}...`,
                 });
                 const aiRes = await evaluateAnswerWithGemini(q, undefined, String(userAns));
-                qEarned = aiRes.earnedMarks;
+                qEarned = roundMark(aiRes.earnedMarks);
                 isCorrect = aiRes.isCorrect;
                 aiFeedback = aiRes.feedback;
                 missingPoints = aiRes.missingKeyPoints;
@@ -776,8 +785,8 @@ export function QuizResultsModal({ quiz, onClose }: QuizResultsModalProps) {
             }
           }
 
-          earnedMarks += qEarned;
-          topicBreakdown[top].earnedMarks += qEarned;
+          earnedMarks = roundMark(earnedMarks + qEarned);
+          topicBreakdown[top].earnedMarks = roundMark(topicBreakdown[top].earnedMarks + qEarned);
 
           const isManualQuestion = Boolean(
             prevResult?.manualOverride ||
@@ -812,7 +821,7 @@ export function QuizResultsModal({ quiz, onClose }: QuizResultsModalProps) {
         });
 
         const hasManualTotalOverride = Boolean(sub.forensics?.manualTotalScoreOverride);
-        const finalScore = hasManualTotalOverride ? (Number(sub.score) || 0) : earnedMarks;
+        const finalScore = hasManualTotalOverride ? roundMark(sub.score) : roundMark(earnedMarks);
         const finalTopicBreakdown =
           hasManualTotalOverride && sub.topicBreakdown ? sub.topicBreakdown : topicBreakdown;
         const resolvedTotalMarks = effectiveTotalMarksRef.current || currentQuiz.totalMarks || sub.totalMarks;
@@ -953,11 +962,11 @@ export function QuizResultsModal({ quiz, onClose }: QuizResultsModalProps) {
     const pendingGradingCount = split.pending.length;
     const isProvisional = split.provisional;
 
-    const totalScore = analyticsSubmissions.reduce((s, sub) => s + sub.score, 0);
-    const avgScore = gradedCount > 0 ? totalScore / gradedCount : 0;
+    const totalScore = analyticsSubmissions.reduce((s, sub) => s + roundMark(sub.score), 0);
+    const avgScore = gradedCount > 0 ? roundMark(totalScore / gradedCount) : 0;
     const avgPercentage = (avgScore / (currentQuiz.totalMarks || 1)) * 100;
-    const highestScore = gradedCount > 0 ? Math.max(...analyticsSubmissions.map((s) => s.score)) : 0;
-    const lowestScore = gradedCount > 0 ? Math.min(...analyticsSubmissions.map((s) => s.score)) : 0;
+    const highestScore = gradedCount > 0 ? roundMark(Math.max(...analyticsSubmissions.map((s) => roundMark(s.score)))) : 0;
+    const lowestScore = gradedCount > 0 ? roundMark(Math.min(...analyticsSubmissions.map((s) => roundMark(s.score)))) : 0;
     const cleanCount = activeSubmissions.filter((s) => s.violationsCount === 0).length;
     const flaggedCount = count - cleanCount;
 
@@ -1114,24 +1123,26 @@ export function QuizResultsModal({ quiz, onClose }: QuizResultsModalProps) {
         subSum += clamped;
       });
       setEditSubMarksInput(subMap);
-      setEditMarksInput(Math.min(qr.maxMarks, subSum));
+      setEditMarksInput(roundMark(Math.min(qr.maxMarks, subSum)));
     } else {
       setEditSubMarksInput({});
-      setEditMarksInput(qr.earnedMarks);
+      setEditMarksInput(roundMark(qr.earnedMarks));
     }
     setEditTeacherNote('');
   };
 
   const handleSubMarkChange = (qr: QuestionSubmissionResult, sIdx: number, rawVal: number) => {
     const subMax = qr.subQuestionResults?.[sIdx]?.maxMarks || 1;
-    const clamped = isNaN(rawVal) ? 0 : Math.max(0, Math.min(subMax, rawVal));
+    const clamped = isNaN(rawVal) ? 0 : roundMark(Math.max(0, Math.min(subMax, rawVal)));
     setEditSubMarksInput((prev) => {
       const next = { ...prev, [sIdx]: clamped };
-      const totalSub = (qr.subQuestionResults || []).reduce(
-        (acc, s, idx) => acc + Math.max(0, Math.min(s.maxMarks || 1, Number(next[idx] ?? s.earnedMarks ?? 0))),
-        0
+      const totalSub = roundMark(
+        (qr.subQuestionResults || []).reduce(
+          (acc, s, idx) => acc + Math.max(0, Math.min(s.maxMarks || 1, Number(next[idx] ?? s.earnedMarks ?? 0))),
+          0
+        )
       );
-      setEditMarksInput(Math.min(qr.maxMarks, totalSub));
+      setEditMarksInput(roundMark(Math.min(qr.maxMarks, totalSub)));
       return next;
     });
   };
@@ -1140,13 +1151,13 @@ export function QuizResultsModal({ quiz, onClose }: QuizResultsModalProps) {
     if (!selectedSubmission) return;
 
     const hasSubQuestions = Boolean(qr.subQuestionResults && qr.subQuestionResults.length > 0);
-    let finalQuestionEarned = Math.max(0, Math.min(qr.maxMarks, Number(editMarksInput) || 0));
+    let finalQuestionEarned = roundMark(Math.max(0, Math.min(qr.maxMarks, Number(editMarksInput) || 0)));
     let updatedSubResults = qr.subQuestionResults;
 
     if (hasSubQuestions && qr.subQuestionResults) {
       updatedSubResults = qr.subQuestionResults.map((sub, idx) => {
         const subMax = sub.maxMarks || 1;
-        const newSubEarned = Math.max(0, Math.min(subMax, Number(editSubMarksInput[idx] ?? sub.earnedMarks ?? 0)));
+        const newSubEarned = roundMark(Math.max(0, Math.min(subMax, Number(editSubMarksInput[idx] ?? sub.earnedMarks ?? 0))));
         let nextFeedback = sub.feedback;
         if (!nextFeedback || nextFeedback === 'Awaiting examiner AI evaluation') {
           nextFeedback = `Marked by teacher (${newSubEarned}/${subMax} mark${subMax !== 1 ? 's' : ''})`;
@@ -1159,9 +1170,11 @@ export function QuizResultsModal({ quiz, onClose }: QuizResultsModalProps) {
           manualOverride: true,
         };
       });
-      finalQuestionEarned = Math.min(
-        qr.maxMarks,
-        updatedSubResults.reduce((acc, s) => acc + (Number(s.earnedMarks) || 0), 0)
+      finalQuestionEarned = roundMark(
+        Math.min(
+          qr.maxMarks,
+          updatedSubResults.reduce((acc, s) => acc + (Number(s.earnedMarks) || 0), 0)
+        )
       );
     }
 
@@ -1186,9 +1199,11 @@ export function QuizResultsModal({ quiz, onClose }: QuizResultsModalProps) {
       }
       // Ensure any other multi-part question's earnedMarks reflects the sum of its sub-questions
       if (q.subQuestionResults && q.subQuestionResults.length > 0) {
-        const subSum = Math.min(
-          q.maxMarks,
-          q.subQuestionResults.reduce((acc, s) => acc + (Number(s.earnedMarks) || 0), 0)
+        const subSum = roundMark(
+          Math.min(
+            q.maxMarks,
+            q.subQuestionResults.reduce((acc, s) => acc + (Number(s.earnedMarks) || 0), 0)
+          )
         );
         if (subSum !== q.earnedMarks) {
           return {
@@ -1201,10 +1216,12 @@ export function QuizResultsModal({ quiz, onClose }: QuizResultsModalProps) {
       return q;
     });
 
-    const computedTotalEarned = updatedQuestionResults.reduce((acc, q) => acc + (Number(q.earnedMarks) || 0), 0);
-    const newScore = Math.max(0, Math.min(selectedSubmission.totalMarks, computedTotalEarned));
+    const computedTotalEarned = roundMark(
+      updatedQuestionResults.reduce((acc, q) => acc + (Number(q.earnedMarks) || 0), 0)
+    );
+    const newScore = roundMark(Math.max(0, Math.min(selectedSubmission.totalMarks, computedTotalEarned)));
     const newPct = selectedSubmission.totalMarks > 0 ? Math.round((newScore / selectedSubmission.totalMarks) * 100) : 0;
-    const diff = newScore - selectedSubmission.score;
+    const diff = roundMark(newScore - selectedSubmission.score);
 
     // Recompute topic breakdown directly from updatedQuestionResults for 100% consistency
     const updatedTopicBreakdown: Record<string, { totalMarks: number; earnedMarks: number; percentage: number }> = {};
@@ -1213,8 +1230,8 @@ export function QuizResultsModal({ quiz, onClose }: QuizResultsModalProps) {
       if (!updatedTopicBreakdown[top]) {
         updatedTopicBreakdown[top] = { totalMarks: 0, earnedMarks: 0, percentage: 0 };
       }
-      updatedTopicBreakdown[top].totalMarks += q.maxMarks || 1;
-      updatedTopicBreakdown[top].earnedMarks += q.earnedMarks || 0;
+      updatedTopicBreakdown[top].totalMarks = roundMark(updatedTopicBreakdown[top].totalMarks + (q.maxMarks || 1));
+      updatedTopicBreakdown[top].earnedMarks = roundMark(updatedTopicBreakdown[top].earnedMarks + (q.earnedMarks || 0));
     });
     Object.keys(updatedTopicBreakdown).forEach((top) => {
       const item = updatedTopicBreakdown[top];
@@ -1265,9 +1282,9 @@ export function QuizResultsModal({ quiz, onClose }: QuizResultsModalProps) {
 
   const handleSaveTotalScoreOverride = async () => {
     if (!selectedSubmission) return;
-    const newScore = Math.max(0, Math.min(selectedSubmission.totalMarks, editTotalScoreInput));
+    const newScore = roundMark(Math.max(0, Math.min(selectedSubmission.totalMarks, editTotalScoreInput)));
     const newPct = selectedSubmission.totalMarks > 0 ? Math.round((newScore / selectedSubmission.totalMarks) * 100) : 0;
-    const diff = newScore - selectedSubmission.score;
+    const diff = roundMark(newScore - selectedSubmission.score);
 
     // Clone or initialize topic breakdown
     const updatedTopicBreakdown: Record<string, { totalMarks: number; earnedMarks: number; percentage: number }> = {};
@@ -1834,7 +1851,7 @@ export function QuizResultsModal({ quiz, onClose }: QuizResultsModalProps) {
                       <div className="qrm-sc-col-right">
                         <div className="qrm-sc-score-block">
                           <span className="qrm-sc-score-raw">
-                            {sub.score}<small>/{sub.totalMarks}</small>
+                            {formatMark(sub.score)}<small>/{formatMark(sub.totalMarks)}</small>
                           </span>
                           <span className="qrm-sc-score-pct">{percent}%</span>
                         </div>
@@ -1959,11 +1976,11 @@ export function QuizResultsModal({ quiz, onClose }: QuizResultsModalProps) {
                   <div className="qrm-ov-kpi-card">
                     <span className="qrm-ov-kpi-label">Score Range</span>
                     <span className="qrm-ov-kpi-val kpi-val--highest">
-                      {stats.gradedCount > 0 ? `${stats.highestScore} / ${currentQuiz.totalMarks}` : '—'}
+                      {stats.gradedCount > 0 ? `${formatMark(stats.highestScore)} / ${formatMark(currentQuiz.totalMarks)}` : '—'}
                     </span>
                     <span className="qrm-ov-kpi-foot">
                       {stats.gradedCount > 0
-                        ? `Highest: ${stats.highestScore} • Lowest: ${stats.lowestScore}`
+                        ? `Highest: ${formatMark(stats.highestScore)} • Lowest: ${formatMark(stats.lowestScore)}`
                         : stats.pendingGradingCount > 0
                           ? 'Awaiting grading'
                           : '—'}
@@ -2199,7 +2216,7 @@ export function QuizResultsModal({ quiz, onClose }: QuizResultsModalProps) {
                     ) : (
                       <>
                         <span className="cand-grade-num">
-                          {selectedSubmission.score} / {selectedSubmission.totalMarks}
+                          {formatMark(selectedSubmission.score)} / {formatMark(selectedSubmission.totalMarks)}
                         </span>
                         <span className="cand-grade-pct">{selectedSubmission.percentage.toFixed(1)}%</span>
                         {(() => {
@@ -2508,7 +2525,7 @@ export function QuizResultsModal({ quiz, onClose }: QuizResultsModalProps) {
                                       className="qrm-auto-total-badge"
                                       title="Total mark is automatically calculated from the sum of sub-questions below"
                                     >
-                                      ∑ {editMarksInput} / {qr.maxMarks} Marks (from parts)
+                                      ∑ {formatMark(editMarksInput)} / {formatMark(qr.maxMarks)} Marks (from parts)
                                     </span>
                                   ) : (
                                     <div className="qrm-mark-input-group">
@@ -2555,7 +2572,7 @@ export function QuizResultsModal({ quiz, onClose }: QuizResultsModalProps) {
                                         qr.maxMarks,
                                         qr.subQuestionResults.reduce((acc, s) => acc + (Number(s.earnedMarks) || 0), 0)
                                       )
-                                      : qr.earnedMarks}{' '}
+                                      : formatMark(qr.earnedMarks)}{' '}
                                     / {qr.maxMarks} Mark{qr.maxMarks !== 1 ? 's' : ''}
                                   </span>
                                   <button
@@ -2677,7 +2694,7 @@ export function QuizResultsModal({ quiz, onClose }: QuizResultsModalProps) {
                                             title={`Click to edit mark for Part (${cleanSubId})`}
                                           >
                                             <span>
-                                              {activeSubMark} / {subMax} mark{subMax !== 1 ? 's' : ''}
+                                              {formatMark(activeSubMark)} / {formatMark(subMax)} mark{subMax !== 1 ? 's' : ''}
                                             </span>
                                             <span className="qrm-sub-edit-hint">✏️</span>
                                           </button>

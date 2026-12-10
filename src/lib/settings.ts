@@ -9,6 +9,18 @@ import {
   DEFAULT_TOPIC_MASTERY_TIERS,
   normalizeTopicMasteryTiers,
 } from './topicMastery';
+import {
+  type OnePageReportLayoutSettings,
+  DEFAULT_ONE_PAGE_REPORT_LAYOUT,
+  normalizeOnePageReportLayout,
+} from './onePageReportLayout';
+
+export type {
+  OnePageReportLayoutSettings,
+  OnePageReportOrientation,
+  OnePageDenseColumns,
+} from './onePageReportLayout';
+export { DEFAULT_ONE_PAGE_REPORT_LAYOUT, normalizeOnePageReportLayout };
 
 export type ThemeMode = 'light' | 'dark' | 'system';
 export type AccentColor = 'indigo' | 'emerald' | 'violet' | 'rose' | 'amber' | 'sky';
@@ -43,6 +55,7 @@ export interface AppSettings {
   allowTeacherAccountClaiming?: boolean;  // Allow creating/claiming teacher accounts from login screen (default: false)
   securityTiers?: SecurityViolationTier[]; // Dynamic list of strike escalation penalty tiers
   topicMasteryTiers?: TopicMasteryTier[];  // Dynamic list of topic mastery performance bands
+  onePageReportLayout?: OnePageReportLayoutSettings; // Compact 1-page student report print layout
   geminiExtractionModel?: string;         // AI Model for Paper Extraction: 'gemini-3.5-flash-lite' | 'gemini-3.8-flash' | custom model
   geminiApiKeyTier?: GeminiApiKeyTier;    // Active Cloudflare-configured API Key Tier: 'auto' | 'paid' | 'free'
 }
@@ -101,6 +114,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   allowTeacherAccountClaiming: false,
   securityTiers: DEFAULT_SECURITY_TIERS,
   topicMasteryTiers: DEFAULT_TOPIC_MASTERY_TIERS,
+  onePageReportLayout: DEFAULT_ONE_PAGE_REPORT_LAYOUT,
   geminiExtractionModel: 'gemini-3.5-flash-lite',
   geminiApiKeyTier: 'auto',
 };
@@ -176,6 +190,9 @@ export function getSavedSettings(): AppSettings {
         googleDriveClientId: localId,
         securityTiers: parsed.securityTiers ? normalizeSecurityTiers(parsed.securityTiers) : DEFAULT_SECURITY_TIERS,
         topicMasteryTiers: parsed.topicMasteryTiers ? normalizeTopicMasteryTiers(parsed.topicMasteryTiers) : DEFAULT_TOPIC_MASTERY_TIERS,
+        onePageReportLayout: parsed.onePageReportLayout
+          ? normalizeOnePageReportLayout(parsed.onePageReportLayout)
+          : DEFAULT_ONE_PAGE_REPORT_LAYOUT,
       };
     }
   } catch (e) {
@@ -191,6 +208,7 @@ export function getSavedSettings(): AppSettings {
  * Applies theme, accent tokens, font-size, and density to the document
  */
 export function applySettings(settings: AppSettings): void {
+  if (typeof document === 'undefined') return;
   const root = document.documentElement;
 
   // 1. Theme (Dark / Light / System)
@@ -1223,6 +1241,109 @@ export async function loadAndSyncTopicMasteryTiers(): Promise<TopicMasteryTier[]
     }
   } catch (err) {
     console.warn('Could not fetch topic mastery tiers from cloud:', err);
+  }
+
+  return localVal;
+}
+
+const CLOUD_ONE_PAGE_REPORT_LAYOUT_KEY = 'one_page_report_layout';
+
+/**
+ * Retrieves the configured 1-page student report card layout settings.
+ * Safe in non-browser environments (returns defaults when localStorage is unavailable).
+ */
+export function getOnePageReportLayoutSettings(): OnePageReportLayoutSettings {
+  if (typeof localStorage === 'undefined') {
+    return { ...DEFAULT_ONE_PAGE_REPORT_LAYOUT };
+  }
+  const current = getSavedSettings();
+  return normalizeOnePageReportLayout(current.onePageReportLayout);
+}
+
+/**
+ * Saves 1-page report layout settings locally and dispatches an update event.
+ */
+export function saveOnePageReportLayoutSettings(
+  layout: Partial<OnePageReportLayoutSettings>
+): OnePageReportLayoutSettings {
+  const current = getSavedSettings();
+  const merged = normalizeOnePageReportLayout({
+    ...normalizeOnePageReportLayout(current.onePageReportLayout),
+    ...layout,
+  });
+  if (typeof localStorage !== 'undefined') {
+    saveSettings({
+      ...current,
+      onePageReportLayout: merged,
+    });
+  }
+  syncOnePageReportLayoutToCloud(merged).catch(() => {});
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent('one_page_report_layout_updated', {
+        detail: { onePageReportLayout: merged },
+      })
+    );
+  }
+  return merged;
+}
+
+/**
+ * Syncs 1-page report layout settings school-wide via Supabase app_config.
+ */
+export async function syncOnePageReportLayoutToCloud(
+  layout: OnePageReportLayoutSettings
+): Promise<{ synced: boolean; error?: string }> {
+  const normalized = normalizeOnePageReportLayout(layout);
+  try {
+    const { error } = await (supabase.from('app_config' as any) as any).upsert({
+      key: CLOUD_ONE_PAGE_REPORT_LAYOUT_KEY,
+      value: JSON.stringify(normalized),
+    });
+    if (error) {
+      console.warn('1-page report layout cloud sync notice:', error.message);
+      return { synced: false, error: error.message };
+    }
+    return { synced: true };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.warn('Cloud sync error for 1-page report layout:', err);
+    return { synced: false, error: msg };
+  }
+}
+
+/**
+ * Loads 1-page report layout settings from local cache and merges cloud app_config updates if present.
+ */
+export async function loadAndSyncOnePageReportLayoutSettings(): Promise<OnePageReportLayoutSettings> {
+  const current = getSavedSettings();
+  const localVal = normalizeOnePageReportLayout(current.onePageReportLayout);
+
+  try {
+    const { data, error } = (await (supabase.from('app_config' as any) as any)
+      .select('value')
+      .eq('key', CLOUD_ONE_PAGE_REPORT_LAYOUT_KEY)
+      .maybeSingle()) as { data: { value: string } | null; error: any };
+
+    if (!error && data?.value !== undefined && data?.value !== null) {
+      const cloudVal = normalizeOnePageReportLayout(JSON.parse(data.value));
+      if (JSON.stringify(localVal) !== JSON.stringify(cloudVal)) {
+        if (typeof localStorage !== 'undefined') {
+          const updated = { ...current, onePageReportLayout: cloudVal };
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
+        }
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(
+            new CustomEvent('one_page_report_layout_updated', {
+              detail: { onePageReportLayout: cloudVal },
+            })
+          );
+        }
+      }
+      return cloudVal;
+    }
+  } catch (err) {
+    console.warn('Could not fetch 1-page report layout from cloud:', err);
   }
 
   return localVal;

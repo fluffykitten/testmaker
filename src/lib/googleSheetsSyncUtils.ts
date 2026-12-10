@@ -3,6 +3,7 @@ import {
   deriveGradeFromPercentage,
   type GradeThresholds,
 } from '../utils/gradeThresholdUtils';
+import { roundMark } from '../utils/markFormatUtils';
 
 export interface QuizSheetSyncTabs {
   gradebook: boolean;
@@ -153,11 +154,11 @@ export function buildGradebookRows(
       sub.studentClass || '',
       sub.candidateNumber || '',
       sub.status || 'submitted',
-      Number(sub.score) || 0,
-      Number(sub.totalMarks) || 0,
+      roundMark(sub.score),
+      roundMark(sub.totalMarks),
       Number(pct.toFixed(1)),
       grade,
-      Number(sub.teacherAdjustedMarks) || 0,
+      roundMark(sub.teacherAdjustedMarks),
       Number(sub.violationsCount) || 0,
       Number(sub.durationSeconds) || 0,
       submittedDisplay,

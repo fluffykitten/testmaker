@@ -1,9 +1,9 @@
 # ICM Exam Platform
 
-**Version `2.7.15`** · Cambridge International Assessment Authoring, Proctoring & Diagnostic Suite  
+**Version `2.7.16`** · Cambridge International Assessment Authoring, Proctoring & Diagnostic Suite  
 Built for **Insan Cendekia Madani (ICM)** · Compatible with Web, Android, and iOS via Capacitor
 
-[![Version](https://img.shields.io/badge/version-2.7.15-0f4c81.svg)](#changelog)
+[![Version](https://img.shields.io/badge/version-2.7.16-0f4c81.svg)](#changelog)
 [![React](https://img.shields.io/badge/React-19-149eca.svg)](https://react.dev/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5-3178c6.svg)](https://www.typescriptlang.org/)
 [![Supabase](https://img.shields.io/badge/Supabase-Postgres%20%2B%20RLS-3ecf8e.svg)](https://supabase.com/)
@@ -170,6 +170,15 @@ Run the SQL files inside `supabase/migrations/` **in numerical order (`001` thro
 ---
 
 ## Changelog
+
+### [v.2.7.16] — Adaptive 1-Page Report Card Layout & Precision Mark Rounding
+- **Adaptive 1-Page Student Report Card Layout ([`onePageReportLayout.ts`](src/lib/onePageReportLayout.ts), [`quizReportPdfService.ts`](src/services/quizReportPdfService.ts), [`AdvancedSettingsPage.tsx`](src/pages/AdvancedSettingsPage.tsx), [`settings.ts`](src/lib/settings.ts)):**
+  - Automatically splits long exams exceeding the configurable question threshold (default `> 25`) into a balanced 2-column question matrix (`.dense-tables-grid`), clamps verbose answers to 2 lines, and defaults dense tables to Compact 4-Col (`Q# | Answer | Key | Marks`) with live **Page (`A4 Portrait` / `A4 Landscape`)** and **Columns (`4-Col` / `5-Col`)** toggles in the print preview toolbar.
+  - Replaced hard `@media print` `max-height: 100vh; overflow: hidden;` clipping with dynamic `fitPagesToOnePage()` scaling (`beforeprint` / `load` / toolbar toggle) and added an Admin Settings **1-Page Student Report Card Print Layout** card synced school-wide via `app_config` (`one_page_report_layout`), verified by 15 tests in `npm run test:one-page-report`.
+- **Dense Marks Column Polish ([`quizReportPdfService.ts`](src/services/quizReportPdfService.ts)):**
+  - Removed parentheses around scores in dense 2-column tables (e.g., `◐ 20/30`), enabled `tabular-nums`, and rebalanced column widths (`21%` in 4-Col, `20%` in 5-Col) so double-digit marks fit cleanly inside cell borders in Portrait and Landscape.
+- **Floating-Point Mark & Score Rounding ([`markFormatUtils.ts`](src/utils/markFormatUtils.ts), [`deterministicGradingService.ts`](src/services/deterministicGradingService.ts), [`quizSubmissionService.ts`](src/services/quizSubmissionService.ts), [`QuizResultsModal.tsx`](src/components/QuizResultsModal.tsx), [`icmExcelExportService.ts`](src/services/icmExcelExportService.ts), [`googleSheetsSyncUtils.ts`](src/lib/googleSheetsSyncUtils.ts)):**
+  - Added `roundMark` / `formatMark` (2-decimal max with trailing zeros stripped) across grading sums, submission saving/hydration, Results UI, PDF reports, Excel workbooks, and Google Sheets sync to eliminate `IEEE 754` trailing decimals such as `55.68000000000001`.
 
 ### [v.2.7.15] — Numeric Sign Grading Hardening, Multi-Part Model Answers & Sheets CORS Fix
 - **Signed & Decimal Numeric Grading Hardening ([`deterministicGradingService.ts`](src/services/deterministicGradingService.ts), [`scripts/test-numeric-sign-grading.mjs`](scripts/test-numeric-sign-grading.mjs)):**

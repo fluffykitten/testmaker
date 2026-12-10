@@ -8,7 +8,15 @@ import { formatProctorTimestamp, formatCandidateAnswer, formatSubmissionDateTime
 import { formatLatexForHtml, escapeHtml } from './pdfExportService';
 import { DEFAULT_SCHOOL_LOGO, DEFAULT_CAMBRIDGE_LOGO } from '../assets/logoConstants';
 import { deriveGradeFromPercentage, sanitizeGradeThresholds, type GradeThresholds } from '../utils/gradeThresholdUtils';
+import { roundMark, formatMark } from '../utils/markFormatUtils';
 import { generateStudentImprovementPlan, generateDeterministicStudentImprovementPlan, type StudentImprovementPlan } from './aiGradingService';
+import { getOnePageReportLayoutSettings } from '../lib/settings';
+import {
+  resolveEffectiveOnePageLayout,
+  normalizeOnePageReportLayout,
+  type OnePageReportLayoutSettings,
+  type OnePageDenseColumns,
+} from '../lib/onePageReportLayout';
 
 /**
  * Derives Cambridge letter grade from percentage with tier list rarity color styling
@@ -113,7 +121,7 @@ export function exportClassQuizReportPdf(
           topicStats[top] = { totalAvailable: 0, totalEarned: 0, count: 0 };
         }
         topicStats[top].totalAvailable += data.totalMarks;
-        topicStats[top].totalEarned += data.earnedMarks;
+        topicStats[top].totalEarned = roundMark(topicStats[top].totalEarned + roundMark(data.earnedMarks));
         topicStats[top].count += 1;
       });
     }
@@ -188,9 +196,9 @@ export function exportClassQuizReportPdf(
 
   <div class="kpi-grid">
     <div class="kpi-card"><span class="kpi-card-val">${count}</span><span class="kpi-card-lbl">Total Students</span></div>
-    <div class="kpi-card"><span class="kpi-card-val">${avgScore.toFixed(1)} / ${totalMarks}</span><span class="kpi-card-lbl">Class Average (${Math.round(avgPct)}%)</span></div>
-    <div class="kpi-card"><span class="kpi-card-val">${highestScore} / ${totalMarks}</span><span class="kpi-card-lbl">Highest Score</span></div>
-    <div class="kpi-card"><span class="kpi-card-val">${lowestScore} / ${totalMarks}</span><span class="kpi-card-lbl">Lowest Score</span></div>
+    <div class="kpi-card"><span class="kpi-card-val">${avgScore.toFixed(1)} / ${formatMark(totalMarks)}</span><span class="kpi-card-lbl">Class Average (${Math.round(avgPct)}%)</span></div>
+    <div class="kpi-card"><span class="kpi-card-val">${formatMark(highestScore)} / ${formatMark(totalMarks)}</span><span class="kpi-card-lbl">Highest Score</span></div>
+    <div class="kpi-card"><span class="kpi-card-val">${formatMark(lowestScore)} / ${formatMark(totalMarks)}</span><span class="kpi-card-lbl">Lowest Score</span></div>
     ${isOffline ? `
     <div class="kpi-card">
       <span class="kpi-card-val" style="color: ${passRate >= 70 ? '#16a34a' : '#ea580c'}">${passRate}%</span>
@@ -237,7 +245,7 @@ export function exportClassQuizReportPdf(
     <tbody>
       ${Object.entries(topicStats).map(([topic, stat]) => {
     const pct = Math.round((stat.totalEarned / stat.totalAvailable) * 100);
-    return `<tr><td><strong>${escapeHtml(topic)}</strong></td><td><div style="display: flex; align-items: center; gap: 8px;"><span style="font-weight: 700; width: 35px;">${pct}%</span><div class="pct-bar-bg" style="flex: 1;"><div class="pct-bar-fill" style="width: ${pct}%; background: ${pct >= 75 ? '#16a34a' : pct >= 50 ? '#3b82f6' : '#dc2626'};"></div></div></div></td><td style="text-align: center; color: #64748b;">${stat.totalEarned} / ${stat.totalAvailable}</td></tr>`;
+    return `<tr><td><strong>${escapeHtml(topic)}</strong></td><td><div style="display: flex; align-items: center; gap: 8px;"><span style="font-weight: 700; width: 35px;">${pct}%</span><div class="pct-bar-bg" style="flex: 1;"><div class="pct-bar-fill" style="width: ${pct}%; background: ${pct >= 75 ? '#16a34a' : pct >= 50 ? '#3b82f6' : '#dc2626'};"></div></div></div></td><td style="text-align: center; color: #64748b;">${formatMark(stat.totalEarned)} / ${formatMark(stat.totalAvailable)}</td></tr>`;
   }).join('')}
     </tbody>
   </table>
@@ -271,7 +279,7 @@ export function exportClassQuizReportPdf(
       : isClean
         ? 'Clean (0)'
         : `⚠️ ${strikesVal}${penaltyText}`;
-    return `<tr><td style="text-align: center; font-weight: 800; color: #64748b;">#${rIdx + 1}</td><td><strong>${escapeHtml(sub.studentName)}</strong></td><td>${escapeHtml(sub.studentClass || 'General')}</td><td style="text-align: center; font-family: monospace;">${escapeHtml(sub.candidateNumber || '-')}</td><td style="text-align: center; font-weight: 700;">${sub.score} / ${sub.totalMarks}</td><td style="text-align: center; font-weight: 800;">${Math.round(sub.percentage)}%</td><td style="text-align: center;"><span class="grade-badge" style="background: ${color};">${grade}</span></td>${!isOffline ? `<td style="text-align: center; font-size: 8pt; color: #64748b;">${mins}m ${secs}s</td><td style="text-align: center; font-size: 7.5pt; font-weight: 700; color: ${isClean ? '#16a34a' : '#ea580c'};">${strikeText}</td>` : ''}</tr>`;
+    return `<tr><td style="text-align: center; font-weight: 800; color: #64748b;">#${rIdx + 1}</td><td><strong>${escapeHtml(sub.studentName)}</strong></td><td>${escapeHtml(sub.studentClass || 'General')}</td><td style="text-align: center; font-family: monospace;">${escapeHtml(sub.candidateNumber || '-')}</td><td style="text-align: center; font-weight: 700;">${formatMark(sub.score)} / ${formatMark(sub.totalMarks)}</td><td style="text-align: center; font-weight: 800;">${Math.round(sub.percentage)}%</td><td style="text-align: center;"><span class="grade-badge" style="background: ${color};">${grade}</span></td>${!isOffline ? `<td style="text-align: center; font-size: 8pt; color: #64748b;">${mins}m ${secs}s</td><td style="text-align: center; font-size: 7.5pt; font-weight: 700; color: ${isClean ? '#16a34a' : '#ea580c'};">${strikeText}</td>` : ''}</tr>`;
   }).join('')}
     </tbody>
   </table>
@@ -290,6 +298,7 @@ export function exportClassQuizReportPdf(
 export interface ReportCardOptions {
   showMarkScheme?: boolean;
   gradeThresholds?: GradeThresholds;
+  layoutSettings?: Partial<OnePageReportLayoutSettings>;
 }
 
 function normalizeTopicName(rawTopic?: string): string {
@@ -355,9 +364,9 @@ function formatReportCardQuestionRow(
 
     qr.subQuestionResults.forEach((sub, sIdx) => {
       const cleanId = String(sub.subId || String.fromCharCode(97 + sIdx)).replace(/^\(+|\)+$/g, '');
-      const subMax = Number(sub.maxMarks) || 1;
-      const subEarned = Math.max(0, Math.min(subMax, Number(sub.earnedMarks) || 0));
-      sumSubEarned += subEarned;
+      const subMax = roundMark(Number(sub.maxMarks) || 1);
+      const subEarned = roundMark(Math.max(0, Math.min(subMax, Number(sub.earnedMarks) || 0)));
+      sumSubEarned = roundMark(sumSubEarned + subEarned);
 
       const rawAns =
         sub.studentAnswer !== undefined && String(sub.studentAnswer).trim() !== '' && String(sub.studentAnswer).trim() !== '(blank)'
@@ -371,7 +380,7 @@ function formatReportCardQuestionRow(
 
       const ptColor = subEarned >= subMax ? '#15803d' : subEarned > 0 ? '#b45309' : '#dc2626';
       subAnswerLines.push(
-        `<div class="sub-line"><span class="sub-part-id">(${escapeHtml(cleanId)})</span> <span class="sub-ans-txt">${ansText}</span> <span class="sub-pt-pill" style="color:${ptColor};">[${subEarned}/${subMax}]</span></div>`
+        `<div class="sub-line"><span class="sub-part-id">(${escapeHtml(cleanId)})</span> <span class="sub-ans-txt">${ansText}</span> <span class="sub-pt-pill" style="color:${ptColor};">[${formatMark(subEarned)}/${formatMark(subMax)}]</span></div>`
       );
 
       const expectedFromFb = extractConciseExpectedFromFeedback(sub.feedback);
@@ -382,7 +391,7 @@ function formatReportCardQuestionRow(
       }
     });
 
-    const earnedMarks = Math.min(maxMarks, sumSubEarned);
+    const earnedMarks = roundMark(Math.min(maxMarks, sumSubEarned));
     const statusType: 'full' | 'partial' | 'zero' =
       earnedMarks >= maxMarks ? 'full' : earnedMarks > 0 ? 'partial' : 'zero';
 
@@ -414,7 +423,7 @@ function formatReportCardQuestionRow(
         : '<span class="sub-blank">—</span>';
       return `<div class="sub-line"><span class="sub-part-id">(${cleanId})</span> <span class="sub-ans-txt">${ansText}</span></div>`;
     });
-    const earnedMarks = Math.max(0, Math.min(maxMarks, Number(qr.earnedMarks) || 0));
+    const earnedMarks = roundMark(Math.max(0, Math.min(maxMarks, Number(qr.earnedMarks) || 0)));
     const statusType: 'full' | 'partial' | 'zero' =
       earnedMarks >= maxMarks ? 'full' : earnedMarks > 0 ? 'partial' : 'zero';
     const cAns =
@@ -436,7 +445,7 @@ function formatReportCardQuestionRow(
       ? qr.studentAnswer
       : rawAnswers[qIdx];
   const isMcq = Boolean((qr.options && qr.options.length > 0) || qr.gradingMethod === 'mcq');
-  const earnedMarks = Math.max(0, Math.min(maxMarks, Number(qr.earnedMarks) || 0));
+  const earnedMarks = roundMark(Math.max(0, Math.min(maxMarks, Number(qr.earnedMarks) || 0)));
   const statusType: 'full' | 'partial' | 'zero' =
     earnedMarks >= maxMarks ? 'full' : earnedMarks > 0 ? 'partial' : 'zero';
 
@@ -463,12 +472,14 @@ function formatReportCardQuestionRow(
 /**
  * Helper to return shared CSS styles for 1-page student performance and improvement reports.
  */
-function getReportCardStyles(): string {
-  return `<style>
+export function getReportCardStyles(initialOrientation: 'portrait' | 'landscape' = 'portrait'): string {
+  return `<style id="dynamicPageStyle">
     @page {
-      size: A4 portrait;
-      margin: 6.5mm 7.5mm 6.5mm 7.5mm;
+      size: A4 ${initialOrientation};
+      margin: 6mm;
     }
+  </style>
+  <style>
     *, *::before, *::after {
       box-sizing: border-box;
       -webkit-print-color-adjust: exact !important;
@@ -609,6 +620,115 @@ function getReportCardStyles(): string {
       grid-template-columns: 1.18fr 0.82fr;
       gap: 6px;
       align-items: start;
+    }
+    body.layout-portrait .student-page.is-dense .main-grid {
+      grid-template-columns: 1.38fr 0.72fr;
+      gap: 5px;
+    }
+    body.layout-landscape .main-grid {
+      grid-template-columns: 1.65fr 1fr;
+      gap: 8px;
+    }
+    body.layout-landscape .student-page.is-dense .main-grid {
+      grid-template-columns: 1.82fr 1fr;
+      gap: 8px;
+    }
+    .dense-tables-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 5px;
+      align-items: start;
+    }
+    .dense-tables-grid .table-compact {
+      font-size: 6pt;
+      table-layout: fixed;
+    }
+    .dense-tables-grid .table-compact th,
+    .dense-tables-grid .table-compact td {
+      padding: 1.4px 2.4px;
+      line-height: 1.18;
+      word-break: break-word;
+    }
+    .dense-tables-grid .table-compact th.col-qnum,
+    .dense-tables-grid .table-compact td.col-qnum,
+    .dense-tables-grid .table-compact th.col-result,
+    .dense-tables-grid .table-compact td.col-result {
+      padding: 1.4px 1.5px;
+      white-space: nowrap;
+    }
+    .dense-tables-grid .table-compact td.col-result {
+      font-variant-numeric: tabular-nums;
+      letter-spacing: -0.2px;
+    }
+    .dense-tables-grid .marks-score-dense {
+      font-size: 5.5pt;
+      font-weight: 700;
+      color: #334155;
+    }
+    .dense-tables-grid .cell-clamp {
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+      word-break: break-word;
+    }
+    .dense-tables-grid .cell-clamp .sub-line {
+      display: inline;
+      margin-right: 4px;
+      margin-bottom: 0;
+    }
+    body.cols-4 .dense-tables-grid .col-topic,
+    .student-page.cols-4 .dense-tables-grid .col-topic {
+      display: none !important;
+    }
+    body.cols-4 .dense-tables-grid .table-compact th.col-qnum,
+    body.cols-4 .dense-tables-grid .table-compact td.col-qnum {
+      width: 12% !important;
+    }
+    body.cols-4 .dense-tables-grid .table-compact th.col-answer,
+    body.cols-4 .dense-tables-grid .table-compact td.col-answer {
+      width: 38% !important;
+    }
+    body.cols-4 .dense-tables-grid .table-compact th.col-ms,
+    body.cols-4 .dense-tables-grid .table-compact td.col-ms {
+      width: 29% !important;
+    }
+    body.cols-4 .dense-tables-grid .table-compact th.col-result,
+    body.cols-4 .dense-tables-grid .table-compact td.col-result {
+      width: 21% !important;
+    }
+    body.cols-4.hide-mark-scheme .dense-tables-grid .table-compact th.col-answer,
+    body.cols-4.hide-mark-scheme .dense-tables-grid .table-compact td.col-answer {
+      width: 67% !important;
+    }
+    body.cols-5 .dense-tables-grid .table-compact th.col-qnum,
+    body.cols-5 .dense-tables-grid .table-compact td.col-qnum {
+      width: 11% !important;
+    }
+    body.cols-5 .dense-tables-grid .table-compact th.col-topic,
+    body.cols-5 .dense-tables-grid .table-compact td.col-topic {
+      display: table-cell;
+      width: 20% !important;
+    }
+    body.cols-5 .dense-tables-grid .table-compact th.col-answer,
+    body.cols-5 .dense-tables-grid .table-compact td.col-answer {
+      width: 27% !important;
+    }
+    body.cols-5 .dense-tables-grid .table-compact th.col-ms,
+    body.cols-5 .dense-tables-grid .table-compact td.col-ms {
+      width: 22% !important;
+    }
+    body.cols-5 .dense-tables-grid .table-compact th.col-result,
+    body.cols-5 .dense-tables-grid .table-compact td.col-result {
+      width: 20% !important;
+    }
+    body.cols-5.hide-mark-scheme .dense-tables-grid .table-compact th.col-topic,
+    body.cols-5.hide-mark-scheme .dense-tables-grid .table-compact td.col-topic {
+      width: 26% !important;
+    }
+    body.cols-5.hide-mark-scheme .dense-tables-grid .table-compact th.col-answer,
+    body.cols-5.hide-mark-scheme .dense-tables-grid .table-compact td.col-answer {
+      width: 43% !important;
     }
     .panel {
       border: 1px solid #cbd5e1;
@@ -838,6 +958,9 @@ function getReportCardStyles(): string {
         box-shadow: 0 4px 14px rgba(0, 0, 0, 0.12);
         border-radius: 6px;
       }
+      body.layout-landscape .student-page {
+        max-width: 297mm;
+      }
     }
     @media print {
       .no-print {
@@ -853,9 +976,9 @@ function getReportCardStyles(): string {
         border-radius: 0;
         padding: 0;
         margin: 0;
-        height: 100vh;
-        max-height: 100vh;
-        overflow: hidden;
+        width: 100%;
+        max-width: none;
+        overflow: visible;
       }
     }
   </style>`;
@@ -881,8 +1004,8 @@ export function renderSingleStudentFeedbackReportHtml(
       const key = cleanTop.toLowerCase();
       const rowInfo = formatReportCardQuestionRow(qr, idx, submission);
       const existing = mergedTopics.get(key) || { topic: cleanTop, earned: 0, total: 0 };
-      existing.earned += rowInfo.earnedMarks;
-      existing.total += rowInfo.maxMarks;
+      existing.earned = roundMark(existing.earned + rowInfo.earnedMarks);
+      existing.total = roundMark(existing.total + rowInfo.maxMarks);
       mergedTopics.set(key, existing);
     });
   } else if (submission.topicBreakdown) {
@@ -890,8 +1013,8 @@ export function renderSingleStudentFeedbackReportHtml(
       const cleanTop = normalizeTopicName(rawTop);
       const key = cleanTop.toLowerCase();
       const existing = mergedTopics.get(key) || { topic: cleanTop, earned: 0, total: 0 };
-      existing.earned += d.earnedMarks;
-      existing.total += d.totalMarks;
+      existing.earned = roundMark(existing.earned + roundMark(d.earnedMarks));
+      existing.total = roundMark(existing.total + roundMark(d.totalMarks));
       mergedTopics.set(key, existing);
     });
   }
@@ -916,11 +1039,11 @@ export function renderSingleStudentFeedbackReportHtml(
         ((!qr.options || qr.options.length === 0) && qr.gradingMethod !== 'mcq')
     );
     if (isStructured) {
-      structEarned += rowData.earnedMarks;
-      structMax += rowData.maxMarks;
+      structEarned = roundMark(structEarned + rowData.earnedMarks);
+      structMax = roundMark(structMax + rowData.maxMarks);
     } else {
-      mcqEarned += rowData.earnedMarks;
-      mcqMax += rowData.maxMarks;
+      mcqEarned = roundMark(mcqEarned + rowData.earnedMarks);
+      mcqMax = roundMark(mcqMax + rowData.maxMarks);
     }
     return { qr, idx, rowData, isStructured };
   });
@@ -928,8 +1051,87 @@ export function renderSingleStudentFeedbackReportHtml(
   const mcqPct = mcqMax > 0 ? Math.round((mcqEarned / mcqMax) * 100) : null;
   const structPct = structMax > 0 ? Math.round((structEarned / structMax) * 100) : null;
 
+  const baseLayoutSettings = options?.layoutSettings
+    ? normalizeOnePageReportLayout({ ...getOnePageReportLayoutSettings(), ...options.layoutSettings })
+    : getOnePageReportLayoutSettings();
+  const layout = resolveEffectiveOnePageLayout(results.length, baseLayoutSettings);
+
+  const renderTableRows = (rows: typeof formattedRows, useClamp: boolean) =>
+    rows
+      .map(({ qr, idx, rowData }) => {
+        const qNum = qr.questionNumber || idx + 1;
+        const { studentAnswerHtml, markSchemeHtml, earnedMarks, maxMarks, statusType } = rowData;
+        const statusClass =
+          statusType === 'full' ? 'status-correct' : statusType === 'partial' ? 'status-partial' : 'status-incorrect';
+        const statusSymbol = statusType === 'full' ? '✓' : statusType === 'partial' ? '◐' : '✗';
+        const ansBody = useClamp ? `<div class="cell-clamp">${studentAnswerHtml}</div>` : studentAnswerHtml;
+        const msBody = useClamp ? `<div class="cell-clamp">${markSchemeHtml}</div>` : markSchemeHtml;
+
+        return `
+                  <tr>
+                    <td class="col-qnum" style="text-align: center; font-weight: 800; color: #1e293b;">Q${qNum}</td>
+                    <td class="col-topic" style="color: #334155; font-weight: 600;">${escapeHtml(normalizeTopicName(qr.topic))}</td>
+                    <td class="col-answer">${ansBody}</td>
+                    <td class="col-ms" style="color: #334155;">${msBody}</td>
+                    <td class="col-result" style="text-align: center; white-space: nowrap;">
+                      <span class="${statusClass}">${statusSymbol}</span>
+                      ${useClamp
+                        ? `<span class="marks-score-dense">${formatMark(earnedMarks)}/${formatMark(maxMarks)}</span>`
+                        : `<span style="font-size: 6pt; font-weight: 700; color: #334155;">(${formatMark(earnedMarks)}/${formatMark(maxMarks)})</span>`}
+                    </td>
+                  </tr>
+                `;
+      })
+      .join('');
+
+  const renderStandardQuestionTable = (rows: typeof formattedRows) => `
+          <table class="table-compact">
+            <thead>
+              <tr>
+                <th class="col-qnum" style="width: 7%; text-align: center;">Q#</th>
+                <th class="col-topic" style="width: 24%;">Topic</th>
+                <th class="col-answer" style="width: 32%;">Candidate Answer</th>
+                <th class="col-ms" style="width: 26%;">Mark Scheme / Key</th>
+                <th class="col-result" style="width: 11%; text-align: center;">Marks</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${renderTableRows(rows, false)}
+            </tbody>
+          </table>`;
+
+  const renderDenseSplitQuestionTables = (rows: typeof formattedRows) => {
+    const mid = Math.ceil(rows.length / 2);
+    const leftRows = rows.slice(0, mid);
+    const rightRows = rows.slice(mid);
+    const renderHalfTable = (halfRows: typeof formattedRows) => `
+          <table class="table-compact">
+            <thead>
+              <tr>
+                <th class="col-qnum" style="text-align: center;">Q#</th>
+                <th class="col-topic">Topic</th>
+                <th class="col-answer">Answer</th>
+                <th class="col-ms">Key</th>
+                <th class="col-result" style="text-align: center;">Marks</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${renderTableRows(halfRows, true)}
+            </tbody>
+          </table>`;
+    return `
+          <div class="dense-tables-grid">
+            ${renderHalfTable(leftRows)}
+            ${rightRows.length > 0 ? renderHalfTable(rightRows) : ''}
+          </div>`;
+  };
+
+  const questionTableMarkup = layout.isDense
+    ? renderDenseSplitQuestionTables(formattedRows)
+    : renderStandardQuestionTable(formattedRows);
+
   return `
-  <div class="student-page ${showMarkScheme ? '' : 'hide-mark-scheme'}">
+  <div class="student-page ${showMarkScheme ? '' : 'hide-mark-scheme'} ${layout.isDense ? 'is-dense' : ''}" data-question-count="${results.length}" data-dense="${layout.isDense ? '1' : '0'}">
     <!-- Official Dual-Logo Header Banner (ICM Left • Report Title • Cambridge + Grade Right) -->
     <div class="header-card">
       <div class="header-left-brand">
@@ -947,7 +1149,7 @@ export function renderSingleStudentFeedbackReportHtml(
         <img src="${DEFAULT_CAMBRIDGE_LOGO}" alt="Cambridge International School" class="header-logo-cambridge" />
         <div class="score-grade-wrap">
           <div class="score-box">
-            <div class="score-val">${submission.score} / ${submission.totalMarks}</div>
+            <div class="score-val">${formatMark(submission.score)} / ${formatMark(submission.totalMarks)}</div>
             <div class="score-lbl">Score (${Math.round(submission.percentage)}%)</div>
           </div>
           <div class="grade-badge" style="background: ${color};">${grade}</div>
@@ -971,7 +1173,7 @@ export function renderSingleStudentFeedbackReportHtml(
       </div>
       <div class="meta-item">
         <span>Total Marks Awarded:</span>
-        <strong>${submission.score} / ${submission.totalMarks} (${Math.round(submission.percentage)}%)</strong>
+        <strong>${formatMark(submission.score)} / ${formatMark(submission.totalMarks)} (${Math.round(submission.percentage)}%)</strong>
       </div>
       <div class="meta-item">
         <span>Examination Date:</span>
@@ -991,39 +1193,7 @@ export function renderSingleStudentFeedbackReportHtml(
               ✓ Full • ◐ Partial • ✗ 0 Marks
             </span>
           </div>
-          <table class="table-compact">
-            <thead>
-              <tr>
-                <th class="col-qnum" style="width: 7%; text-align: center;">Q#</th>
-                <th class="col-topic" style="width: 24%;">Topic</th>
-                <th class="col-answer" style="width: 32%;">Candidate Answer</th>
-                <th class="col-ms" style="width: 26%;">Mark Scheme / Key</th>
-                <th class="col-result" style="width: 11%; text-align: center;">Marks</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${formattedRows.map(({ qr, idx, rowData }) => {
-    const qNum = qr.questionNumber || idx + 1;
-    const { studentAnswerHtml, markSchemeHtml, earnedMarks, maxMarks, statusType } = rowData;
-    const statusClass =
-      statusType === 'full' ? 'status-correct' : statusType === 'partial' ? 'status-partial' : 'status-incorrect';
-    const statusSymbol = statusType === 'full' ? '✓' : statusType === 'partial' ? '◐' : '✗';
-
-    return `
-                  <tr>
-                    <td class="col-qnum" style="text-align: center; font-weight: 800; color: #1e293b;">Q${qNum}</td>
-                    <td class="col-topic" style="color: #334155; font-weight: 600;">${escapeHtml(normalizeTopicName(qr.topic))}</td>
-                    <td class="col-answer">${studentAnswerHtml}</td>
-                    <td class="col-ms" style="color: #334155;">${markSchemeHtml}</td>
-                    <td class="col-result" style="text-align: center; white-space: nowrap;">
-                      <span class="${statusClass}">${statusSymbol}</span>
-                      <span style="font-size: 6.2pt; font-weight: 700; color: #334155;">(${earnedMarks}/${maxMarks})</span>
-                    </td>
-                  </tr>
-                `;
-  }).join('')}
-            </tbody>
-          </table>
+          ${questionTableMarkup}
         </div>
       </div>
 
@@ -1040,13 +1210,13 @@ export function renderSingleStudentFeedbackReportHtml(
             <div class="comp-card">
               <span class="comp-card-lbl">Section A • Objective (MCQ)</span>
               <span class="comp-card-val" style="color: ${mcqPct >= 75 ? '#15803d' : mcqPct >= 50 ? '#1d4ed8' : '#dc2626'};">
-                ${mcqEarned} / ${mcqMax} (${mcqPct}%)
+                ${formatMark(mcqEarned)} / ${formatMark(mcqMax)} (${mcqPct}%)
               </span>
             </div>
             <div class="comp-card">
               <span class="comp-card-lbl">Section B • Structured / Essay</span>
               <span class="comp-card-val" style="color: ${structPct >= 75 ? '#15803d' : structPct >= 50 ? '#1d4ed8' : '#dc2626'};">
-                ${structEarned} / ${structMax} (${structPct}%)
+                ${formatMark(structEarned)} / ${formatMark(structMax)} (${structPct}%)
               </span>
             </div>
           </div>
@@ -1060,7 +1230,7 @@ export function renderSingleStudentFeedbackReportHtml(
               <div class="topic-bar-item">
                 <div class="topic-bar-top">
                   <span class="topic-bar-name">${escapeHtml(tm.topic)}</span>
-                  <span class="topic-bar-score" style="color: ${barColor};">${tm.earned}/${tm.total} (${tm.pct}%)</span>
+                  <span class="topic-bar-score" style="color: ${barColor};">${formatMark(tm.earned)}/${formatMark(tm.total)} (${tm.pct}%)</span>
                 </div>
                 <div class="topic-bar-track">
                   <div class="topic-bar-fill" style="width: ${Math.min(100, Math.max(2, tm.pct))}%; background: ${barColor};"></div>
@@ -1135,6 +1305,151 @@ export function renderSingleStudentFeedbackReportHtml(
   </div>`;
 }
 
+export function buildReportCardDocumentHtml(params: {
+  title: string;
+  headerLeftHtml: string;
+  printButtonLabel: string;
+  pagesHtml: string;
+  showMarkScheme: boolean;
+  initialOrientation: 'portrait' | 'landscape';
+  initialDenseColumns: OnePageDenseColumns;
+  hasAnyDensePage: boolean;
+  autoPrintDelayMs: number;
+}): string {
+  const {
+    title,
+    headerLeftHtml,
+    printButtonLabel,
+    pagesHtml,
+    showMarkScheme,
+    initialOrientation,
+    initialDenseColumns,
+    hasAnyDensePage,
+    autoPrintDelayMs,
+  } = params;
+  const colsClass = initialDenseColumns === 'compact_4col' ? 'cols-4' : 'cols-5';
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>${escapeHtml(title)}</title>
+  ${getReportCardStyles(initialOrientation)}
+</head>
+<body class="${showMarkScheme ? '' : 'hide-mark-scheme'} layout-${initialOrientation} ${colsClass}">
+
+  <!-- Non-Printing Control Bar -->
+  <div class="no-print" style="position: sticky; top: 0; z-index: 1000; background: #0f172a; color: #ffffff; padding: 9px 16px; display: flex; justify-content: space-between; align-items: center; box-shadow: 0 4px 12px rgba(0,0,0,0.25); margin-bottom: 16px; gap: 12px; flex-wrap: wrap;">
+    ${headerLeftHtml}
+    <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+      <label style="display: inline-flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 600; background: rgba(255,255,255,0.12); padding: 4px 8px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.2);">
+        <span>Page:</span>
+        <select id="orientationSelect" onchange="setReportOrientation(this.value)" style="background: #1e293b; color: #ffffff; border: 1px solid rgba(255,255,255,0.25); border-radius: 4px; padding: 2px 6px; font-size: 11px; font-weight: 700; cursor: pointer;">
+          <option value="portrait" ${initialOrientation === 'portrait' ? 'selected' : ''}>A4 Portrait</option>
+          <option value="landscape" ${initialOrientation === 'landscape' ? 'selected' : ''}>A4 Landscape</option>
+        </select>
+      </label>
+      ${hasAnyDensePage ? `
+      <label style="display: inline-flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 600; background: rgba(255,255,255,0.12); padding: 4px 8px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.2);" title="Dense table layout for exams above the question threshold">
+        <span>Columns:</span>
+        <select id="denseColsSelect" onchange="setDenseColumns(this.value)" style="background: #1e293b; color: #ffffff; border: 1px solid rgba(255,255,255,0.25); border-radius: 4px; padding: 2px 6px; font-size: 11px; font-weight: 700; cursor: pointer;">
+          <option value="compact_4col" ${initialDenseColumns === 'compact_4col' ? 'selected' : ''}>Compact 4-Col</option>
+          <option value="full_5col" ${initialDenseColumns === 'full_5col' ? 'selected' : ''}>Full 5-Col</option>
+        </select>
+      </label>
+      ` : ''}
+      <label style="display: inline-flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 600; cursor: pointer; user-select: none; background: rgba(255,255,255,0.12); padding: 5px 10px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.2);">
+        <input type="checkbox" id="toggleMarkScheme" ${showMarkScheme ? 'checked' : ''} onchange="toggleMarkScheme(this.checked)" style="cursor: pointer; accent-color: #3b82f6; width: 14px; height: 14px;" />
+        <span>Show Mark Scheme</span>
+      </label>
+      <span id="fitScaleBadge" style="font-size: 10px; font-weight: 700; color: #93c5fd; background: rgba(30,58,138,0.45); border: 1px solid rgba(147,197,253,0.35); padding: 4px 8px; border-radius: 6px;">1-Page Fit: 100%</span>
+      <button onclick="fitPagesToOnePage(); window.print()" style="background: #2563eb; color: #ffffff; border: none; padding: 6px 14px; border-radius: 6px; font-weight: 800; font-size: 11px; cursor: pointer; display: flex; align-items: center; gap: 5px;">
+        ${printButtonLabel}
+      </button>
+      <button onclick="window.close()" style="background: rgba(255,255,255,0.1); color: #ffffff; border: 1px solid rgba(255,255,255,0.2); padding: 6px 12px; border-radius: 6px; font-weight: 600; font-size: 11px; cursor: pointer;">
+        ✕ Close
+      </button>
+    </div>
+  </div>
+
+  ${pagesHtml}
+
+  <script>
+    function fitPagesToOnePage() {
+      var isLandscape = document.body.classList.contains('layout-landscape');
+      var pageHeightMm = isLandscape ? 210 : 297;
+      var marginVerticalMm = 12;
+      var printablePx = ((pageHeightMm - marginVerticalMm) * 96) / 25.4;
+      var pages = document.querySelectorAll('.student-page');
+      var minScale = 1;
+      pages.forEach(function(page) {
+        page.style.zoom = '';
+        var cs = window.getComputedStyle(page);
+        var padY = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
+        var contentHeight = page.scrollHeight - padY;
+        if (contentHeight > printablePx && contentHeight > 0) {
+          var targetScale = Math.max(0.55, Math.min(1, (printablePx / contentHeight) * 0.985));
+          page.style.zoom = targetScale.toFixed(3);
+          if (targetScale < minScale) minScale = targetScale;
+        }
+      });
+      var badge = document.getElementById('fitScaleBadge');
+      if (badge) {
+        var pct = Math.round(minScale * 100);
+        badge.textContent = pct < 100 ? ('Auto-Fit: ' + pct + '%') : '1-Page Fit: 100%';
+      }
+    }
+
+    function setReportOrientation(orientation) {
+      var isLandscape = orientation === 'landscape';
+      document.body.classList.toggle('layout-landscape', isLandscape);
+      document.body.classList.toggle('layout-portrait', !isLandscape);
+      var pageStyle = document.getElementById('dynamicPageStyle');
+      if (pageStyle) {
+        pageStyle.textContent = '@page { size: A4 ' + (isLandscape ? 'landscape' : 'portrait') + '; margin: 6mm; }';
+      }
+      fitPagesToOnePage();
+    }
+
+    function setDenseColumns(mode) {
+      var isFour = mode === 'compact_4col';
+      document.body.classList.toggle('cols-4', isFour);
+      document.body.classList.toggle('cols-5', !isFour);
+      document.querySelectorAll('.student-page').forEach(function(el) {
+        el.classList.toggle('cols-4', isFour);
+        el.classList.toggle('cols-5', !isFour);
+      });
+      fitPagesToOnePage();
+    }
+
+    function toggleMarkScheme(show) {
+      if (show) {
+        document.body.classList.remove('hide-mark-scheme');
+        document.querySelectorAll('.student-page').forEach(function(el) {
+          el.classList.remove('hide-mark-scheme');
+        });
+      } else {
+        document.body.classList.add('hide-mark-scheme');
+        document.querySelectorAll('.student-page').forEach(function(el) {
+          el.classList.add('hide-mark-scheme');
+        });
+      }
+      fitPagesToOnePage();
+    }
+
+    window.addEventListener('beforeprint', fitPagesToOnePage);
+    window.addEventListener('load', function() {
+      fitPagesToOnePage();
+      setTimeout(function() {
+        fitPagesToOnePage();
+        window.print();
+      }, ${autoPrintDelayMs});
+    });
+  </script>
+</body>
+</html>`;
+}
+
 /**
  * ═══════════════════════════════════════════════════════════════════════════════
  * 2. INDIVIDUAL 1-PAGE CANDIDATE FEEDBACK & IMPROVEMENT REPORT (STUDENT COPY)
@@ -1148,63 +1463,35 @@ export async function exportStudentFeedbackReportPdf(
   if (!submission) return;
 
   const showMarkScheme = options?.showMarkScheme !== false;
+  const mergedLayout = normalizeOnePageReportLayout({
+    ...getOnePageReportLayoutSettings(),
+    ...(options?.layoutSettings || {}),
+  });
+  const resolvedLayout = resolveEffectiveOnePageLayout(
+    (submission.questionResults || []).length,
+    mergedLayout
+  );
+
   const plan = customPlan || (await generateStudentImprovementPlan(submission));
-  const studentPageHtml = renderSingleStudentFeedbackReportHtml(submission, plan, options);
+  const studentPageHtml = renderSingleStudentFeedbackReportHtml(submission, plan, {
+    ...options,
+    layoutSettings: mergedLayout,
+  });
 
-  const htmlContent = `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8">
-  <title>Student Performance & Feedback Report - ${escapeHtml(submission.studentName)}</title>
-  ${getReportCardStyles()}
-</head>
-<body class="${showMarkScheme ? '' : 'hide-mark-scheme'}">
-
-  <!-- Non-Printing Control Bar -->
-  <div class="no-print" style="position: sticky; top: 0; z-index: 1000; background: #0f172a; color: #ffffff; padding: 8px 16px; display: flex; justify-content: space-between; align-items: center; box-shadow: 0 4px 12px rgba(0,0,0,0.25); margin-bottom: 16px; gap: 12px; flex-wrap: wrap;">
-    <div style="font-weight: 800; font-size: 12px; display: flex; align-items: center; gap: 6px;">
-      <span>📄</span> 1-Page Student Report Card: <strong>${escapeHtml(submission.studentName)}</strong> (${escapeHtml(submission.studentClass || 'General')})
-    </div>
-    <div style="display: flex; align-items: center; gap: 10px;">
-      <label style="display: inline-flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 600; cursor: pointer; user-select: none; background: rgba(255,255,255,0.12); padding: 5px 10px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.2);">
-        <input type="checkbox" id="toggleMarkScheme" ${showMarkScheme ? 'checked' : ''} onchange="toggleMarkScheme(this.checked)" style="cursor: pointer; accent-color: #3b82f6; width: 14px; height: 14px;" />
-        <span>Show Mark Scheme</span>
-      </label>
-      <button onclick="window.print()" style="background: #2563eb; color: #ffffff; border: none; padding: 6px 14px; border-radius: 6px; font-weight: 800; font-size: 11px; cursor: pointer; display: flex; align-items: center; gap: 5px;">
-        🖨️ Print Student Copy (1 Page)
-      </button>
-      <button onclick="window.close()" style="background: rgba(255,255,255,0.1); color: #ffffff; border: 1px solid rgba(255,255,255,0.2); padding: 6px 12px; border-radius: 6px; font-weight: 600; font-size: 11px; cursor: pointer;">
-        ✕ Close
-      </button>
-    </div>
-  </div>
-
-  <!-- Candidate Report Page -->
-  ${studentPageHtml}
-
-  <script>
-    function toggleMarkScheme(show) {
-      if (show) {
-        document.body.classList.remove('hide-mark-scheme');
-        document.querySelectorAll('.student-page').forEach(function(el) {
-          el.classList.remove('hide-mark-scheme');
-        });
-      } else {
-        document.body.classList.add('hide-mark-scheme');
-        document.querySelectorAll('.student-page').forEach(function(el) {
-          el.classList.add('hide-mark-scheme');
-        });
-      }
-    }
-
-    window.addEventListener('load', () => {
-      setTimeout(() => {
-        window.print();
-      }, 300);
-    });
-  </script>
-</body>
-</html>`;
+  const htmlContent = buildReportCardDocumentHtml({
+    title: `Student Performance & Feedback Report - ${submission.studentName}`,
+    headerLeftHtml: `
+      <div style="font-weight: 800; font-size: 12px; display: flex; align-items: center; gap: 6px;">
+        <span>📄</span> 1-Page Student Report Card: <strong>${escapeHtml(submission.studentName)}</strong> (${escapeHtml(submission.studentClass || 'General')})
+      </div>`,
+    printButtonLabel: '🖨️ Print Student Copy (1 Page)',
+    pagesHtml: `<!-- Candidate Report Page -->\n  ${studentPageHtml}`,
+    showMarkScheme,
+    initialOrientation: resolvedLayout.effectiveOrientation,
+    initialDenseColumns: resolvedLayout.denseColumns,
+    hasAnyDensePage: resolvedLayout.isDense,
+    autoPrintDelayMs: 300,
+  });
 
   const printWindow = window.open('', '_blank');
   if (!printWindow) {
@@ -1244,6 +1531,16 @@ export async function exportBatchStudentFeedbackReportPdf(
     return;
   }
 
+  const mergedLayout = normalizeOnePageReportLayout({
+    ...getOnePageReportLayoutSettings(),
+    ...(options?.layoutSettings || {}),
+  });
+  const maxQuestionCount = filteredSubmissions.reduce(
+    (max, sub) => Math.max(max, (sub.questionResults || []).length),
+    0
+  );
+  const resolvedLayout = resolveEffectiveOnePageLayout(maxQuestionCount, mergedLayout);
+
   // Generate improvement plans for all candidates deterministically to prevent Gemini API 429 storms & browser hangs
   const plans = filteredSubmissions.map((sub) => {
     try {
@@ -1253,74 +1550,40 @@ export async function exportBatchStudentFeedbackReportPdf(
     }
   });
 
-  const studentPagesHtml = filteredSubmissions.map((sub, idx) => {
-    return renderSingleStudentFeedbackReportHtml(sub, plans[idx] || ({} as any), options);
-  }).join('\n');
+  const studentPagesHtml = filteredSubmissions
+    .map((sub, idx) =>
+      renderSingleStudentFeedbackReportHtml(sub, plans[idx] || ({} as any), {
+        ...options,
+        layoutSettings: mergedLayout,
+      })
+    )
+    .join('\n');
 
   const titleText = quizTitle || filteredSubmissions[0]?.quizTitle || 'Class Assessment';
   const classLabel = selectedClass === 'all' ? 'All Candidates' : `Class ${selectedClass}`;
 
-  const htmlContent = `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8">
-  <title>Batch Student Report Cards - ${escapeHtml(titleText)} (${escapeHtml(classLabel)})</title>
-  ${getReportCardStyles()}
-</head>
-<body class="${showMarkScheme ? '' : 'hide-mark-scheme'}">
-
-  <!-- Non-Printing Control Bar -->
-  <div class="no-print" style="position: sticky; top: 0; z-index: 1000; background: #0f172a; color: #ffffff; padding: 10px 18px; display: flex; justify-content: space-between; align-items: center; box-shadow: 0 4px 12px rgba(0,0,0,0.25); margin-bottom: 16px; gap: 12px; flex-wrap: wrap;">
-    <div style="display: flex; align-items: center; gap: 10px;">
-      <span style="font-size: 16px;">🎓</span>
-      <div>
-        <div style="font-weight: 800; font-size: 13px;">
-          Batch Student Report Cards (${filteredSubmissions.length} Candidates — 1 Page Each)
+  const htmlContent = buildReportCardDocumentHtml({
+    title: `Batch Student Report Cards - ${titleText} (${classLabel})`,
+    headerLeftHtml: `
+      <div style="display: flex; align-items: center; gap: 10px;">
+        <span style="font-size: 16px;">🎓</span>
+        <div>
+          <div style="font-weight: 800; font-size: 13px;">
+            Batch Student Report Cards (${filteredSubmissions.length} Candidates — 1 Page Each)
+          </div>
+          <div style="font-size: 10px; color: #94a3b8;">
+            ${escapeHtml(titleText)} • ${escapeHtml(classLabel)}
+          </div>
         </div>
-        <div style="font-size: 10px; color: #94a3b8;">
-          ${escapeHtml(titleText)} • ${escapeHtml(classLabel)}
-        </div>
-      </div>
-    </div>
-    <div style="display: flex; align-items: center; gap: 10px;">
-      <label style="display: inline-flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 600; cursor: pointer; user-select: none; background: rgba(255,255,255,0.12); padding: 5px 10px; border-radius: 6px; border: 1px solid rgba(255,255,255,0.2);">
-        <input type="checkbox" id="toggleMarkScheme" ${showMarkScheme ? 'checked' : ''} onchange="toggleMarkScheme(this.checked)" style="cursor: pointer; accent-color: #3b82f6; width: 14px; height: 14px;" />
-        <span>Show Mark Scheme</span>
-      </label>
-      <button onclick="window.print()" style="background: linear-gradient(135deg, #2563eb, #1d4ed8); color: #ffffff; border: none; padding: 7px 16px; border-radius: 6px; font-weight: 800; font-size: 12px; cursor: pointer; display: flex; align-items: center; gap: 6px; box-shadow: 0 2px 8px rgba(37,99,235,0.4);">
-        🖨️ Print / Save as PDF (${filteredSubmissions.length} Pages)
-      </button>
-      <button onclick="window.close()" style="background: rgba(255,255,255,0.1); color: #ffffff; border: 1px solid rgba(255,255,255,0.2); padding: 7px 12px; border-radius: 6px; font-weight: 600; font-size: 11px; cursor: pointer;">
-        ✕ Close
-      </button>
-    </div>
-  </div>
-
-  ${studentPagesHtml}
-
-  <script>
-    function toggleMarkScheme(show) {
-      if (show) {
-        document.body.classList.remove('hide-mark-scheme');
-        document.querySelectorAll('.student-page').forEach(function(el) {
-          el.classList.remove('hide-mark-scheme');
-        });
-      } else {
-        document.body.classList.add('hide-mark-scheme');
-        document.querySelectorAll('.student-page').forEach(function(el) {
-          el.classList.add('hide-mark-scheme');
-        });
-      }
-    }
-
-    window.addEventListener('load', () => {
-      setTimeout(() => {
-        window.print();
-      }, 400);
-    });
-  </script>
-</body>
-</html>`;
+      </div>`,
+    printButtonLabel: `🖨️ Print / Save as PDF (${filteredSubmissions.length} Pages)`,
+    pagesHtml: studentPagesHtml,
+    showMarkScheme,
+    initialOrientation: resolvedLayout.effectiveOrientation,
+    initialDenseColumns: resolvedLayout.denseColumns,
+    hasAnyDensePage: resolvedLayout.isDense,
+    autoPrintDelayMs: 400,
+  });
 
   const printWindow = window.open('', '_blank');
   if (!printWindow) {
@@ -1417,7 +1680,7 @@ export function exportIndividualStudentReportPdf(
     <div style="display: flex; align-items: center; gap: 12px;">
       <img src="${DEFAULT_CAMBRIDGE_LOGO}" alt="Cambridge International School" style="height: 32px; max-width: 170px; object-fit: contain; display: block;" />
       <div style="text-align: right;">
-        <div style="font-size: 16pt; font-weight: 800;">${submission.score} / ${submission.totalMarks}</div>
+        <div style="font-size: 16pt; font-weight: 800;">${formatMark(submission.score)} / ${formatMark(submission.totalMarks)}</div>
         <div style="font-size: 7.5pt; color: #64748b; font-weight: 700; text-transform: uppercase;">Score (${Math.round(submission.percentage)}%)</div>
       </div>
       <div class="cand-grade-tag">${grade}</div>
@@ -1470,7 +1733,7 @@ export function exportIndividualStudentReportPdf(
             <span class="q-topic-tag">${escapeHtml(q.topic)}</span>
           </div>
           <span class="q-score-badge ${badgeClass}">
-            ${q.earnedMarks} / ${q.maxMarks} Mark${q.maxMarks !== 1 ? 's' : ''}
+            ${formatMark(q.earnedMarks)} / ${formatMark(q.maxMarks)} Mark${q.maxMarks !== 1 ? 's' : ''}
           </span>
         </div>
 
@@ -1496,7 +1759,7 @@ export function exportIndividualStudentReportPdf(
                   <div class="sub-q-head">
                     <span><strong>Part (${escapeHtml(cleanSubId)})</strong></span>
                     <span style="color: ${subCorrect ? '#16a34a' : (Number(sub.earnedMarks) || 0) > 0 ? '#b45309' : '#dc2626'}; font-size: 8pt; font-weight: 700;">
-                      ${sub.earnedMarks} / ${sub.maxMarks} mark${sub.maxMarks !== 1 ? 's' : ''}
+                      ${formatMark(sub.earnedMarks)} / ${formatMark(sub.maxMarks)} mark${sub.maxMarks !== 1 ? 's' : ''}
                     </span>
                   </div>
                   ${sub.questionText ? `

@@ -28,6 +28,7 @@ import {
   type EmergencyPackageEnvelope,
 } from '../utils/examCryptoUtils';
 import { getCanonicalProctorStudentId } from '../utils/examSecurityUtils';
+import { roundMark } from '../utils/markFormatUtils';
 import { recordProctorAuditEvent } from './proctorAuditLogService';
 import { gradeSubmissionDeterministically } from './deterministicGradingService';
 import {
@@ -1293,9 +1294,10 @@ export function getAllSubmissions(): StudentSubmission[] {
   try {
     const raw = localStorage.getItem(SUBMISSIONS_STORAGE_KEY);
     const parsed: StudentSubmission[] = raw ? JSON.parse(raw) : [];
+    const normalizedParsed = parsed.map(normalizeSubmissionMarks);
     if (deletedIds.size > 0) {
-      const activeOnly = parsed.filter((s) => !deletedIds.has(s.id));
-      if (activeOnly.length < parsed.length) {
+      const activeOnly = normalizedParsed.filter((s) => !deletedIds.has(s.id));
+      if (activeOnly.length < normalizedParsed.length) {
         // Auto-prune tombstoned records from localStorage
         try {
           localStorage.setItem(SUBMISSIONS_STORAGE_KEY, JSON.stringify(activeOnly));
@@ -1304,8 +1306,8 @@ export function getAllSubmissions(): StudentSubmission[] {
       submissionsMemoryCache = activeOnly;
       return activeOnly;
     }
-    submissionsMemoryCache = parsed;
-    return parsed;
+    submissionsMemoryCache = normalizedParsed;
+    return normalizedParsed;
   } catch (err) {
     console.error('Failed to load submissions from localStorage:', err);
     return [];
@@ -1340,15 +1342,61 @@ export function getSubmissionsForQuiz(quizId: string, quizCode?: string, _testId
   });
 }
 
+/**
+ * Rounds all score / earnedMarks fields on a StudentSubmission to eliminate
+ * IEEE 754 floating-point trailing decimals both in memory and persistence.
+ */
+function normalizeSubmissionMarks(sub: StudentSubmission): StudentSubmission {
+  const questionResults = Array.isArray(sub.questionResults)
+    ? sub.questionResults.map((qr) => ({
+        ...qr,
+        earnedMarks: roundMark(qr.earnedMarks),
+        maxMarks: roundMark(qr.maxMarks),
+        subQuestionResults: Array.isArray(qr.subQuestionResults)
+          ? qr.subQuestionResults.map((sr) => ({
+              ...sr,
+              earnedMarks: roundMark(sr.earnedMarks),
+              maxMarks: roundMark(sr.maxMarks),
+            }))
+          : qr.subQuestionResults,
+      }))
+    : sub.questionResults;
+
+  let topicBreakdown = sub.topicBreakdown;
+  if (topicBreakdown && typeof topicBreakdown === 'object') {
+    const cleanedTopics: typeof topicBreakdown = {};
+    for (const [k, v] of Object.entries(topicBreakdown)) {
+      if (!v) continue;
+      cleanedTopics[k] = {
+        ...v,
+        earnedMarks: roundMark(v.earnedMarks),
+        totalMarks: roundMark(v.totalMarks),
+      };
+    }
+    topicBreakdown = cleanedTopics;
+  }
+
+  return {
+    ...sub,
+    score: roundMark(sub.score),
+    totalMarks: roundMark(sub.totalMarks),
+    teacherAdjustedMarks:
+      sub.teacherAdjustedMarks !== undefined ? roundMark(sub.teacherAdjustedMarks) : sub.teacherAdjustedMarks,
+    questionResults,
+    topicBreakdown,
+  };
+}
+
 export function saveQuizSubmission(submission: StudentSubmission): void {
   if (isSubmissionDeleted(submission.id)) {
     console.warn('Attempted to save tombstoned submission, ignoring:', submission.id);
     return;
   }
+  const cleanSubmission = normalizeSubmissionMarks(submission);
   try {
     const existing = getAllSubmissions();
-    const filtered = existing.filter((s) => s.id !== submission.id);
-    const updated = [submission, ...filtered];
+    const filtered = existing.filter((s) => s.id !== cleanSubmission.id);
+    const updated = [cleanSubmission, ...filtered];
     safeSaveSubmissionsToLocalStorage(updated);
   } catch (err) {
     console.error('Failed to save quiz submission:', err);
@@ -1546,8 +1594,9 @@ export async function saveQuizSubmissionCloud(submission: StudentSubmission): Pr
   lastCloudWriteErrorById.delete(submission.id);
 
   const updatedIso = submission.updatedAt || new Date().toISOString();
+  const normalizedBase = normalizeSubmissionMarks(submission);
   const stampedSubmission: StudentSubmission =
-    submission.updatedAt === updatedIso ? submission : { ...submission, updatedAt: updatedIso };
+    normalizedBase.updatedAt === updatedIso ? normalizedBase : { ...normalizedBase, updatedAt: updatedIso };
 
   const token = ++inFlightSaveSeq;
   inFlightSubmissionSaves.set(stampedSubmission.id, { submission: stampedSubmission, token });
@@ -1980,38 +2029,7 @@ export async function fetchAllSubmissionsFromSupabase(): Promise<StudentSubmissi
     if (allRows.length > 0) {
       return allRows
         .filter((row: any) => !deletedIds.has(row.id))
-        .map((row: any) => {
-          const rawAnswers = row.raw_answers ? { ...row.raw_answers } : {};
-          const forensics = (row as any).forensics || (rawAnswers as any)._forensics || undefined;
-          delete (rawAnswers as any)._forensics;
-
-          return {
-            id: row.id,
-            quizId: row.quiz_id,
-            quizCode: row.quiz_code,
-            quizTitle: row.quiz_title,
-            subject: row.subject,
-            studentName: row.student_name,
-            studentClass: row.student_class,
-            candidateNumber: row.candidate_number,
-            submittedAt: row.submitted_at,
-            durationSeconds: row.duration_seconds,
-            score: Number(row.score) || 0,
-            totalMarks: Number(row.total_marks) || 0,
-            percentage: Number(row.percentage) || 0,
-            violationsCount: Number(row.violations_count) || 0,
-            proctoringLogs: row.proctoring_logs || [],
-            rawAnswers,
-            questionResults: row.question_results || [],
-            topicBreakdown: row.topic_breakdown || {},
-            status: (row.status as SubmissionStatus) || 'submitted',
-            teacherAdjustedMarks: Number(row.teacher_adjusted_marks) || 0,
-            teacherNotes: row.teacher_notes || '',
-            resultPin: row.result_pin || '',
-            updatedAt: row.updated_at || row.submitted_at,
-            forensics,
-          };
-        });
+        .map((row: any) => mapRowToSubmission(row));
     }
   } catch (err) {
     console.warn('Could not fetch from quiz_submissions table, trying app_config:', err);
@@ -2133,8 +2151,8 @@ export async function fetchProctorMonitoredSubmissions(
             candidateNumber: row.candidate_number,
             submittedAt: row.submitted_at,
             durationSeconds: Number(row.duration_seconds) || 0,
-            score: Number(row.score) || 0,
-            totalMarks: Number(row.total_marks) || 0,
+            score: roundMark(row.score),
+            totalMarks: roundMark(row.total_marks),
             percentage: Number(row.percentage) || 0,
             violationsCount: Number(row.violations_count) || 0,
             proctoringLogs: [],
@@ -2195,38 +2213,7 @@ export async function fetchSubmissionsFromSupabase(
     if (!error && Array.isArray(data) && data.length > 0) {
       const cloudSubs: StudentSubmission[] = data
         .filter((row: any) => !deletedIds.has(row.id)) // Filter out tombstoned rows
-        .map((row: any) => {
-          const rawAnswers = row.raw_answers ? { ...row.raw_answers } : {};
-          const forensics = (row as any).forensics || (rawAnswers as any)._forensics || undefined;
-          delete (rawAnswers as any)._forensics;
-
-          return {
-            id: row.id,
-            quizId: row.quiz_id,
-            quizCode: row.quiz_code,
-            quizTitle: row.quiz_title,
-            subject: row.subject,
-            studentName: row.student_name,
-            studentClass: row.student_class,
-            candidateNumber: row.candidate_number,
-            submittedAt: row.submitted_at,
-            durationSeconds: row.duration_seconds,
-            score: Number(row.score) || 0,
-            totalMarks: Number(row.total_marks) || 0,
-            percentage: Number(row.percentage) || 0,
-            violationsCount: Number(row.violations_count) || 0,
-            proctoringLogs: row.proctoring_logs || [],
-            rawAnswers,
-            questionResults: row.question_results || [],
-            topicBreakdown: row.topic_breakdown || {},
-            status: (row.status as SubmissionStatus) || 'submitted',
-            teacherAdjustedMarks: Number(row.teacher_adjusted_marks) || 0,
-            teacherNotes: row.teacher_notes || '',
-            resultPin: row.result_pin || '',
-            updatedAt: row.updated_at || row.submitted_at,
-            forensics,
-          };
-        });
+        .map((row: any) => mapRowToSubmission(row));
 
       // Merge with local storage, pending outbox, and active in-flight saves (preferring newest)
       const local = getSubmissionsForQuiz(quizId, quizCode, testId).filter((s) => !deletedIds.has(s.id));
@@ -2287,7 +2274,7 @@ function mapRowToSubmission(row: any): StudentSubmission {
   const forensics = (row as any).forensics || rawAnswers._forensics || undefined;
   delete rawAnswers._forensics;
 
-  return {
+  return normalizeSubmissionMarks({
     id: row.id,
     quizId: row.quiz_id,
     quizCode: row.quiz_code,
@@ -2298,8 +2285,8 @@ function mapRowToSubmission(row: any): StudentSubmission {
     candidateNumber: row.candidate_number,
     submittedAt: row.submitted_at,
     durationSeconds: row.duration_seconds,
-    score: Number(row.score) || 0,
-    totalMarks: Number(row.total_marks) || 0,
+    score: roundMark(row.score),
+    totalMarks: roundMark(row.total_marks),
     percentage: Number(row.percentage) || 0,
     violationsCount: Number(row.violations_count) || 0,
     proctoringLogs: row.proctoring_logs || [],
@@ -2307,12 +2294,12 @@ function mapRowToSubmission(row: any): StudentSubmission {
     questionResults: row.question_results || [],
     topicBreakdown: row.topic_breakdown || {},
     status: (row.status as SubmissionStatus) || 'submitted',
-    teacherAdjustedMarks: Number(row.teacher_adjusted_marks) || 0,
+    teacherAdjustedMarks: roundMark(row.teacher_adjusted_marks),
     teacherNotes: row.teacher_notes || '',
     resultPin: row.result_pin || '',
     updatedAt: row.updated_at || row.submitted_at,
     forensics,
-  };
+  });
 }
 
 function escapeLikePattern(value: string): string {

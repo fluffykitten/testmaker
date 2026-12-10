@@ -1,7 +1,7 @@
 {
   "name": "testmaker",
   "private": true,
-  "version": "2.7.15",
+  "version": "2.7.16",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -30,6 +30,7 @@
     "test:fillable-tables": "node --import ./scripts/register-ts.mjs scripts/test-fillable-data-tables.mjs",
     "test:passage-editor": "node --import ./scripts/register-ts.mjs scripts/test-reading-passage-and-editor-format.mjs",
     "test:topic-mastery": "node --import ./scripts/register-ts.mjs scripts/test-topic-mastery-excel.mjs",
+    "test:one-page-report": "node --import ./scripts/register-ts.mjs scripts/test-one-page-report-layout.mjs",
     "test:desk-cards": "node --import ./scripts/register-ts.mjs scripts/test-candidate-desk-cards.mjs",
     "test:student-pin": "node --import ./scripts/register-ts.mjs scripts/test-personal-exam-pin.mjs",
     "test:teacher-accounts": "node --import ./scripts/register-ts.mjs scripts/test-admin-teacher-accounts.mjs",

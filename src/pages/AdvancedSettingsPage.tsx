@@ -34,6 +34,12 @@ import {
   getTopicMasteryTiers,
   saveTopicMasteryTiers,
   loadAndSyncTopicMasteryTiers,
+  getOnePageReportLayoutSettings,
+  saveOnePageReportLayoutSettings,
+  syncOnePageReportLayoutToCloud,
+  loadAndSyncOnePageReportLayoutSettings,
+  DEFAULT_ONE_PAGE_REPORT_LAYOUT,
+  type OnePageReportLayoutSettings,
 } from '../lib/settings';
 import {
   type SecurityViolationTier,
@@ -244,6 +250,13 @@ export function AdvancedSettingsPage({ onBack }: AdvancedSettingsPageProps) {
     [topicMasteryTiers]
   );
 
+  // 1-Page Student Report Card Layout State
+  const [reportLayout, setReportLayout] = useState<OnePageReportLayoutSettings>(() =>
+    getOnePageReportLayoutSettings()
+  );
+  const [isSyncingReportLayout, setIsSyncingReportLayout] = useState(false);
+  const [reportLayoutStatus, setReportLayoutStatus] = useState<{ ok: boolean; message: string } | null>(null);
+
   // Educator Accounts Management State
   const [teacherAccounts, setTeacherAccounts] = useState<TeacherProfile[]>([]);
   const [isLoadingTeachers, setIsLoadingTeachers] = useState(false);
@@ -332,6 +345,11 @@ export function AdvancedSettingsPage({ onBack }: AdvancedSettingsPageProps) {
       loadAndSyncTopicMasteryTiers().then((tiers) => {
         if (tiers && tiers.length > 0) {
           setTopicMasteryTiers(tiers);
+        }
+      });
+      loadAndSyncOnePageReportLayoutSettings().then((layout) => {
+        if (layout) {
+          setReportLayout(layout);
         }
       });
       loadAndSyncGeminiExtractionModel().then((cloudModel) => {
@@ -526,6 +544,36 @@ export function AdvancedSettingsPage({ onBack }: AdvancedSettingsPageProps) {
       showNotice('✓ Topic mastery bands saved and synced to cloud');
     } finally {
       setIsSavingMasteryTiers(false);
+    }
+  };
+
+  const handleResetReportLayout = () => {
+    const reset = { ...DEFAULT_ONE_PAGE_REPORT_LAYOUT };
+    setReportLayout(reset);
+    setReportLayoutStatus({
+      ok: true,
+      message: 'Restored defaults (Portrait Adaptive, Compact 4-Col, >25 questions). Click Save & Sync to apply school-wide.',
+    });
+  };
+
+  const handleSaveReportLayout = async () => {
+    setIsSyncingReportLayout(true);
+    setReportLayoutStatus(null);
+    try {
+      const saved = saveOnePageReportLayoutSettings(reportLayout);
+      setReportLayout(saved);
+      const syncResult = await syncOnePageReportLayoutToCloud(saved);
+      if (syncResult.synced) {
+        const msg = '1-page report layout saved and synced school-wide';
+        setReportLayoutStatus({ ok: true, message: msg });
+        showNotice(`✓ ${msg}`);
+      } else {
+        const msg = `Saved locally (cloud sync warning: ${syncResult.error || 'offline'})`;
+        setReportLayoutStatus({ ok: false, message: msg });
+        showNotice(`⚠️ ${msg}`);
+      }
+    } finally {
+      setIsSyncingReportLayout(false);
     }
   };
 
@@ -3060,6 +3108,152 @@ export function AdvancedSettingsPage({ onBack }: AdvancedSettingsPageProps) {
                   Changes apply automatically to single and batch Excel reports (0% baseline band is required).
                 </span>
               </div>
+            </div>
+
+            {/* 1-Page Student Report Card Print Layout */}
+            <div className="adv-tier-policy-card" style={{ marginBottom: 0 }}>
+              <div className="adv-tier-header">
+                <div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                    <span style={{ fontSize: '1.25rem' }}>📄</span>
+                    <h3 className="adv-tier-title">1-Page Student Report Card Print Layout</h3>
+                    <span className="adv-report-layout-badge">
+                      &gt; {reportLayout.denseQuestionThreshold} Qs → 2-Col Split
+                    </span>
+                  </div>
+                  <p className="adv-tier-subtitle">
+                    Configure how long exams (over 25–30 questions) compact onto a single printable A4 sheet without vertical cutoff. Teachers can still switch orientation or columns live inside the print preview toolbar.
+                  </p>
+                </div>
+                <div className="adv-tier-header-actions">
+                  <button
+                    type="button"
+                    className="adv-btn-secondary"
+                    onClick={handleResetReportLayout}
+                  >
+                    ↺ Reset Defaults
+                  </button>
+                  <button
+                    type="button"
+                    className="adv-btn-primary"
+                    onClick={handleSaveReportLayout}
+                    disabled={isSyncingReportLayout}
+                  >
+                    {isSyncingReportLayout ? 'Saving…' : '💾 Save & Sync Layout'}
+                  </button>
+                </div>
+              </div>
+
+              <div className="adv-report-layout-grid">
+                <div className="adv-report-layout-group">
+                  <div className="adv-report-layout-label">Page Orientation</div>
+                  <div className="adv-report-option-stack" role="radiogroup" aria-label="Page Orientation">
+                    {[
+                      {
+                        value: 'portrait' as const,
+                        title: 'A4 Portrait (Adaptive)',
+                        desc: 'Keeps portrait sheets; splits long question tables into 2 side-by-side columns.',
+                      },
+                      {
+                        value: 'landscape' as const,
+                        title: 'A4 Landscape',
+                        desc: 'Uses wide landscape A4 sheets for all 1-page report cards.',
+                      },
+                      {
+                        value: 'auto' as const,
+                        title: 'Auto (Switch on Threshold)',
+                        desc: 'Portrait for normal exams; Landscape when questions exceed threshold.',
+                      },
+                    ].map((opt) => {
+                      const active = reportLayout.orientation === opt.value;
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          className={`adv-report-option-btn ${active ? 'is-selected' : ''}`}
+                          onClick={() =>
+                            setReportLayout((prev) => ({ ...prev, orientation: opt.value }))
+                          }
+                        >
+                          <span className="adv-report-option-title">{opt.title}</span>
+                          <span className="adv-report-option-desc">{opt.desc}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="adv-report-layout-group">
+                  <div className="adv-report-layout-label">
+                    Dense Table Columns (&gt; {reportLayout.denseQuestionThreshold} Questions)
+                  </div>
+                  <div className="adv-report-option-stack" role="radiogroup" aria-label="Dense Table Columns">
+                    {[
+                      {
+                        value: 'compact_4col' as const,
+                        title: 'Compact 4-Col (Q#, Ans, Key, Marks)',
+                        desc: 'Hides redundant Topic column (already in Topic Mastery bars) and clamps long answers to 2 lines.',
+                      },
+                      {
+                        value: 'full_5col' as const,
+                        title: 'Full 5-Col (Includes Topic Column)',
+                        desc: 'Keeps the Topic column per row alongside compact typography and 2-line answer clamping.',
+                      },
+                    ].map((opt) => {
+                      const active = reportLayout.denseColumns === opt.value;
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          role="radio"
+                          aria-checked={active}
+                          className={`adv-report-option-btn ${active ? 'is-selected' : ''}`}
+                          onClick={() =>
+                            setReportLayout((prev) => ({ ...prev, denseColumns: opt.value }))
+                          }
+                        >
+                          <span className="adv-report-option-title">{opt.title}</span>
+                          <span className="adv-report-option-desc">{opt.desc}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="adv-report-threshold-box">
+                    <label htmlFor="denseQuestionThresholdInput" className="adv-report-threshold-label">
+                      Dense Split Threshold (Questions)
+                    </label>
+                    <div className="adv-report-threshold-row">
+                      <input
+                        id="denseQuestionThresholdInput"
+                        type="number"
+                        className="adv-input adv-report-threshold-input"
+                        min={10}
+                        max={60}
+                        value={reportLayout.denseQuestionThreshold}
+                        onChange={(e) => {
+                          const num = Math.max(10, Math.min(60, Math.round(Number(e.target.value) || 25)));
+                          setReportLayout((prev) => ({ ...prev, denseQuestionThreshold: num }));
+                        }}
+                      />
+                      <span className="adv-report-threshold-hint">
+                        Exams with more than <strong>{reportLayout.denseQuestionThreshold}</strong> questions switch to the 2-column matrix and auto-fit 1 page (10–60).
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {reportLayoutStatus && (
+                <div
+                  className={`adv-report-status-note ${reportLayoutStatus.ok ? 'is-ok' : 'is-warn'}`}
+                  role="status"
+                >
+                  {reportLayoutStatus.ok ? '✓' : '⚠️'} {reportLayoutStatus.message}
+                </div>
+              )}
             </div>
           </div>
         )}
